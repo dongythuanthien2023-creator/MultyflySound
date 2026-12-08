@@ -21,7 +21,7 @@ struct SetupView: View {
                     }
                 }
 
-                stepCard("1", "Tải bộ thư viện âm thanh", "Tải trọn bộ thư viện âm thanh chuẩn 12 tông (file nén .zip) từ kho Dropbox về máy.") {
+                stepCard("1", "Tải kho hơn 4.000+ SFX các Tone của Multiply Sound", "Tải trọn bộ kho hơn 4.000+ file SFX & nhạc điện ảnh thu âm đủ 12 tone (C → B, Major & Minor) từ kho Dropbox chính thức.") {
                     HStack(spacing: 10) {
                         Button {
                             if let u = URL(string: Self.libraryDropboxURL) { NSWorkspace.shared.open(u) }

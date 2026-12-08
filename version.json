@@ -1,10 +1,10 @@
 {
   "version": "1.2.0",
   "build": 12,
-  "published_at": "2026-12-08",
-  "notes": "Phát hành TNDP x FCXPVN x Multiplysound cho macOS & Windows 10/11",
+  "published_at": "2026-12-09",
+  "notes": "TNDP x FCXPVN x Multiplysound v1.2.0 — Kho 4.000+ SFX 12 Tone Multiply Sound cho macOS & Windows 10/11",
   "zip_url": "https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-MacOS-1.2.0.zip",
-  "sha256": "fff6d272557b79178b5f5336fe000642d13e1604e98efb77d344e69bff61b828",
-  "size_bytes": 3551770,
+  "sha256": "b5c11850445fe3da2c7d9ddc53f5530b305b998978c5657aad8c079c1312424e",
+  "size_bytes": 3552526,
   "remote_config_url": "https://raw.githubusercontent.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/main/remote_config.json"
 }

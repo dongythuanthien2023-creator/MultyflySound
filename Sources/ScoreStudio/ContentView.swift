@@ -106,7 +106,8 @@ struct ContentView: View {
 
     private var subtitle: String {
         if store.isScanning { return "Đang quét thư viện…" }
-        return "\(store.items.count) âm · tông dự án \(store.projectKey.name)"
+        let totalFiles = store.items.reduce(0) { $0 + max(1, $1.variants.count) }
+        return "\(totalFiles) file SFX 12 tone (\(store.items.count) bộ âm) · tông dự án \(store.projectKey.name)"
     }
 
     /// Dropping a video opens Video AI SFX Studio; dropping an audio track loads it as the reference track.

@@ -223,6 +223,8 @@ const App: React.FC = () => {
         ? { kind: 'composer' }
         : snapshotScenario === 'library'
         ? { kind: 'all' }
+        : snapshotScenario === 'stack'
+        ? { kind: 'stack' }
         : { kind: 'video' }
       : { kind: 'all' }
   );
@@ -383,6 +385,8 @@ const App: React.FC = () => {
           ? { kind: 'composer' }
           : snapshotScenario === 'library'
           ? { kind: 'all' }
+          : snapshotScenario === 'stack'
+          ? { kind: 'stack' }
           : { kind: 'video' }
       );
       return;
@@ -475,14 +479,25 @@ const App: React.FC = () => {
     [items, hiddenPacks]
   );
 
+  const totalTonalFiles = useMemo(
+    () => items.reduce((acc, it) => acc + Math.max(1, Object.keys(it.variants).length), 0),
+    [items]
+  );
+
+  const visibleTonalFiles = useMemo(
+    () => visibleItems.reduce((acc, it) => acc + Math.max(1, Object.keys(it.variants).length), 0),
+    [visibleItems]
+  );
+
   const packGroups = useMemo(() => {
     const map = new Map<string, Map<string, { id: string; name: string; count: number; order: number }>>();
     for (const it of visibleItems) {
       if (!map.has(it.pack)) map.set(it.pack, new Map());
       const cmap = map.get(it.pack)!;
+      const fileCount = Math.max(1, Object.keys(it.variants).length);
       const cur = cmap.get(it.categoryID);
-      if (cur) cur.count++;
-      else cmap.set(it.categoryID, { id: it.categoryID, name: it.category, count: 1, order: it.categoryOrder });
+      if (cur) cur.count += fileCount;
+      else cmap.set(it.categoryID, { id: it.categoryID, name: it.category, count: fileCount, order: it.categoryOrder });
     }
     return Array.from(map.entries()).map(([pack, cmap]) => ({
       pack,
@@ -1339,7 +1354,9 @@ const App: React.FC = () => {
             <div className="brand-titles">
               <div className="brand-name">TNDP x FCXPVN x Multiplysound</div>
               <div className="brand-sub">
-                {isScanning ? 'Đang quét thư viện…' : `${items.length} âm · tông dự án ${keyName(projectKey)}`}
+                {isScanning
+                  ? 'Đang quét thư viện…'
+                  : `${totalTonalFiles.toLocaleString('vi-VN')} file SFX 12 tone (${items.length} bộ âm) · tông dự án ${keyName(projectKey)}`}
               </div>
             </div>
           </div>
@@ -1474,7 +1491,7 @@ const App: React.FC = () => {
                   <span>🎵</span>
                   <span className="nav-item-label">Tất cả âm thanh</span>
                 </span>
-                <span className="nav-badge">{visibleItems.length}</span>
+                <span className="nav-badge">{visibleTonalFiles.toLocaleString('vi-VN')}</span>
               </button>
               <button
                 className={`nav-item ${nav.kind === 'favorites' ? 'active' : ''}`}
@@ -1716,10 +1733,10 @@ const App: React.FC = () => {
                 <div className="setup-step" style={{ borderColor: 'var(--gold-border)', background: 'rgba(237,189,107,0.07)' }}>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--gold-bright)' }}>
-                      1. Tải bộ Thư viện Âm thanh chính thức (Dropbox)
+                      1. Tải Kho hơn 4.000+ SFX đủ 12 Tone của Multiply Sound (Dropbox)
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-                      Chưa có pack âm thanh? Tải miễn phí trọn bộ thư viện từ link Dropbox chính thức rồi giải nén ở bước 2.
+                      Trọn bộ hơn 4.000+ file SFX & nhạc điện ảnh (Riser, Hit, Transition, Story Loop, Pad/Drone, Boom, Whoosh…) thu âm thật đủ 12 tone (C → B). Tải từ Dropbox rồi giải nén ở bước 2.
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>
@@ -2115,7 +2132,9 @@ const App: React.FC = () => {
                         persist({ composeSourceMode: m });
                       }}
                     >
-                      <option value="allBlend">Kết hợp tất cả kho ({items.length} âm)</option>
+                      <option value="allBlend">
+                        Kết hợp tất cả kho ({totalTonalFiles.toLocaleString('vi-VN')} SFX · 12 tone)
+                      </option>
                       <option value="addedOnly">Chỉ kho thêm vào</option>
                       <option value="customPacks">Chọn từng kho…</option>
                     </select>
@@ -2353,7 +2372,9 @@ const App: React.FC = () => {
                         Chọn từng kho…
                       </button>
                     </div>
-                    <span className="tag-pill">{composePool.length} âm sẵn sàng</span>
+                    <span className="tag-pill">
+                      {composePool.reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0).toLocaleString('vi-VN')} SFX 12 tone sẵn sàng
+                    </span>
                   </div>
 
                   <button className="btn btn-gold" style={{ padding: '8px 20px', fontSize: 13.5 }} disabled={isComposing} onClick={handleRunMusicComposer}>
@@ -2587,7 +2608,12 @@ const App: React.FC = () => {
                       ? filteredSounds[0]?.category || 'Danh mục'
                       : 'Tất cả âm thanh'}
                   </h2>
-                  <span className="filter-count">{filteredSounds.length} âm</span>
+                  <span className="filter-count">
+                    {filteredSounds
+                      .reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0)
+                      .toLocaleString('vi-VN')}{' '}
+                    file SFX các tone ({filteredSounds.length} bộ âm)
+                  </span>
                 </div>
 
                 <div className="filter-controls">
@@ -2682,7 +2708,7 @@ const App: React.FC = () => {
                             {res.isRelative ? '≈ ' : ''}
                             {pitchName(res.root)}
                             {it.tonality === 'minor' ? 'm' : ''}
-                            {rootsCount > 1 ? ` (${rootsCount})` : ''}
+                            {rootsCount > 1 ? ` · ${rootsCount} tone` : ''}
                           </span>
                         ) : (
                           <span className="tag-pill">{tonalityLabel(it.tonality)}</span>
