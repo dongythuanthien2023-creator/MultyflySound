@@ -1431,7 +1431,7 @@ final class LibraryStore: ObservableObject {
                 volume: audio.videoMuted ? 0 : audio.videoVolume
             )
         }()
-        let xml = FCPXMLExporter.build(projectName: "FCXP x Multiplysound \(stem)", clips: clips, bpm: stackGridBPM, video: videoSpine)
+        let xml = FCPXMLExporter.build(projectName: "TNDP x FCXPVN x Multiplysound \(stem)", clips: clips, bpm: stackGridBPM, video: videoSpine)
         do {
             try xml.write(to: url, atomically: true, encoding: .utf8)
             showToast("Đã xuất \(url.lastPathComponent) (\(clips.count) lớp)")
@@ -1521,7 +1521,7 @@ final class LibraryStore: ObservableObject {
         let favs = items.filter { favorites.contains($0.id) }
         guard !favs.isEmpty else { showToast("Chưa có mục yêu thích"); return }
         guard let dir = pickFolder("Xuất toàn bộ Yêu thích theo tông \(projectKey.name) tới…") else { return }
-        let sub = dir.appendingPathComponent("FCXP x Multiplysound Favorites (\(projectKey.shortName))", isDirectory: true)
+        let sub = dir.appendingPathComponent("TNDP x FCXPVN x Multiplysound Favorites (\(projectKey.shortName))", isDirectory: true)
         try? FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
         for it in favs { copy(resolved(it).url, into: sub) }
         showToast("Đã xuất \(favs.count) file yêu thích")

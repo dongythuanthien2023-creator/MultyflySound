@@ -31,7 +31,7 @@ struct UpdateSheetView: View {
                 .frame(width: 46, height: 46)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Cập nhật FCXP x Multiplysound").font(.title2.bold())
+                    Text("Cập nhật TNDP x FCXPVN x Multiplysound").font(.title2.bold())
                     Text("Phiên bản đang chạy: v\(updater.currentVersion) (Build \(updater.currentBuild)) · Cấu hình mây v\(updater.remoteConfig.config_version)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -176,7 +176,7 @@ struct UpdateSheetView: View {
         case .extracting:
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text("Đang giải nén và xác thực gói FCXP x Multiplysound.app mới…").font(.headline)
+                Text("Đang giải nén và xác thực gói TNDP x FCXPVN x Multiplysound.app mới…").font(.headline)
                 Spacer()
             }
             .padding(14)
@@ -217,7 +217,7 @@ struct UpdateSheetView: View {
                         .foregroundStyle(Theme.accent)
                     Text(updater.hasConfiguredFeed
                          ? "Bấm “Kiểm tra lại” để tìm bản cập nhật mới từ máy chủ."
-                         : "Điền GitHub Repo (ví dụ: ntvmedia35/fcxp-x-multiplysound) hoặc đường dẫn version.json ở bên dưới để kích hoạt cập nhật tự động 1 chạm.")
+                         : "Điền GitHub Repo (ví dụ: ntvmedia35/tndp-x-fcxpvn-x-multiplysound) hoặc đường dẫn version.json ở bên dưới để kích hoạt cập nhật tự động 1 chạm.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -307,7 +307,7 @@ struct UpdateFeedConfigFields: View {
 
             HStack {
                 Text("GitHub Repo:").font(.caption).frame(width: 120, alignment: .leading)
-                AppKitKeyField(placeholder: "owner/repo (ví dụ: ntvmedia35/fcxp-x-multiplysound)", text: $updater.githubRepo)
+                AppKitKeyField(placeholder: "owner/repo (ví dụ: ntvmedia35/tndp-x-fcxpvn-x-multiplysound)", text: $updater.githubRepo)
                     .frame(height: 24)
             }
 
@@ -340,7 +340,7 @@ struct UpdateSettingsTab: View {
                 GroupBox {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("FCXP x Multiplysound v\(updater.currentVersion) (Build \(updater.currentBuild))")
+                            Text("TNDP x FCXPVN x Multiplysound v\(updater.currentVersion) (Build \(updater.currentBuild))")
                                 .font(.headline)
                             Text("Remote Config hiện tại: v\(updater.remoteConfig.config_version)")
                                 .font(.caption)

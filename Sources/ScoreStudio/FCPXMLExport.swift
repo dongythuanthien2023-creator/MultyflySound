@@ -92,7 +92,7 @@ enum FCPXMLExporter {
         """
         } else {
             spineInner = """
-                    <gap name="FCXP x Multiplysound · \(bpm) BPM" offset="0s" start="0s" duration="\(t(total))">
+                    <gap name="TNDP x FCXPVN x Multiplysound · \(bpm) BPM" offset="0s" start="0s" duration="\(t(total))">
         \(clipXML)            </gap>
         """
         }
@@ -105,7 +105,7 @@ enum FCPXMLExporter {
             <format id="r1" name="FFVideoFormat\(h)p\(fpsInt)" frameDuration="1/\(fpsInt)s" width="\(w)" height="\(h)" colorSpace="1-1-1 (Rec. 709)"/>
         \(assetXML)  </resources>
           <library>
-            <event name="FCXP x Multiplysound">
+            <event name="TNDP x FCXPVN x Multiplysound">
               <project name="\(esc(projectName))">
                 <sequence format="r1" duration="\(t(total))" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
                   <spine>

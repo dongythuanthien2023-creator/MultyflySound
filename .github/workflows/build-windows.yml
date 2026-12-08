@@ -1,0 +1,86 @@
+name: Build & Publish Windows Edition
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'windows-app/**'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x64 (.exe Setup + Portable)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows-app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies & verify Windows binaries
+        shell: pwsh
+        run: |
+          npm install --foreground-scripts
+          if (!(Test-Path "node_modules/esbuild/esbuild.exe")) {
+            node node_modules/esbuild/install.js
+          }
+          if (!(Test-Path "node_modules/electron/path.txt")) {
+            node node_modules/electron/install.js
+          }
+          if (!(Test-Path "node_modules/ffmpeg-static/ffmpeg.exe")) {
+            node node_modules/ffmpeg-static/install.js
+          }
+
+      - name: Type-check & compile application bundle
+        shell: pwsh
+        run: |
+          npx tsc --noEmit
+          npm run compile
+
+      - name: Run automated Self-Test suite on Windows
+        shell: pwsh
+        run: |
+          npx electron . --selftest
+
+      - name: Package Windows NSIS Installer (.exe) & Portable (.exe)
+        shell: pwsh
+        run: |
+          npx electron-builder --win nsis portable --x64 --publish never
+          Get-ChildItem release
+
+      - name: Attach Windows .exe binaries to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          $tag = "v$ver"
+          $setupExe = "release/TNDP-x-FCXPVN-x-Multiplysound-Windows-Setup-$ver.exe"
+          $portExe = "release/TNDP-x-FCXPVN-x-Multiplysound-Windows-Portable-$ver.exe"
+          if (!(Test-Path $setupExe)) { throw "Missing $setupExe" }
+          if (!(Test-Path $portExe)) { throw "Missing $portExe" }
+
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $setupExe $portExe --clobber
+          } else {
+            gh release create $tag $setupExe $portExe --title "TNDP x FCXPVN x Multiplysound $tag" --notes "Phát hành TNDP x FCXPVN x Multiplysound cho macOS & Windows 10/11"
+          }
+
+      - name: Upload Windows .exe workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TNDP-x-FCXPVN-x-Multiplysound-Windows-x64
+          path: windows-app/release/*.exe

@@ -2,9 +2,9 @@
   "version": "1.2.0",
   "build": 12,
   "published_at": "2026-12-08",
-  "notes": "FCXP x Multiplysound v1.2.0: AI Soạn nhạc đa kho, Video AI SFX trực quan dưới Video, tích hợp ChatGPT / DeepSeek 4.1 Flash / Gemini, nút tải thư viện Dropbox trực tiếp và Tự cập nhật OTA ngay trong app.",
-  "zip_url": "https://github.com/ntvmedia35/fcxp-x-multiplysound/releases/download/v1.2.0/FCXP-x-Multiplysound-App-1.2.0.zip",
-  "sha256": "9d96841ff86b88856d4b9613ac8291c9c0cb9a9800b2eced69d568f0a969d7e8",
-  "size_bytes": 3551498,
-  "remote_config_url": "https://raw.githubusercontent.com/ntvmedia35/fcxp-x-multiplysound/main/remote_config.json"
+  "notes": "Phát hành TNDP x FCXPVN x Multiplysound cho macOS & Windows 10/11",
+  "zip_url": "https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-MacOS-1.2.0.zip",
+  "sha256": "fff6d272557b79178b5f5336fe000642d13e1604e98efb77d344e69bff61b828",
+  "size_bytes": 3551770,
+  "remote_config_url": "https://raw.githubusercontent.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/main/remote_config.json"
 }

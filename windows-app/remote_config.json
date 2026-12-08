@@ -1,0 +1,52 @@
+{
+  "config_version": 1,
+  "updated_at": "2026-12-08",
+  "announcement": "",
+  "recommended_models": {
+    "openai_default": "gpt-5-mini",
+    "openai_models": [
+      "gpt-5-mini",
+      "gpt-5",
+      "gpt-4.1-mini",
+      "gpt-4.1",
+      "gpt-4o",
+      "gpt-4o-mini",
+      "o4-mini"
+    ],
+    "deepseek_default": "deepseek-flash",
+    "deepseek_models": [
+      "deepseek-flash",
+      "deepseek-v4-pro",
+      "deepseek-chat",
+      "deepseek-reasoner"
+    ],
+    "gemini_models": [
+      "gemini-2.5-flash",
+      "gemini-flash-latest"
+    ]
+  },
+  "extra_composer_presets": [
+    {
+      "icon": "airplane",
+      "title": "Vlog Du lịch",
+      "prompt": "Nhạc nền 45 giây tươi sáng, phóng khoáng cho vlog du lịch và cảnh flycam thiên nhiên, mở đầu nhẹ nhàng rồi rộng mở."
+    },
+    {
+      "icon": "cpu.fill",
+      "title": "Review Công nghệ",
+      "prompt": "Nhạc nền 30 giây hiện đại, gọn gàng, điện tử tinh tế cho video review công nghệ, có nhịp nhẹ nhàng không lấn giọng nói."
+    }
+  ],
+  "extra_sfx_rules": [
+    {
+      "category": "Whooshes",
+      "keywords": ["whip", "pan", "flyby", "passby"]
+    },
+    {
+      "category": "Booms",
+      "keywords": ["cinematic drop", "bass drop", "sub hit"]
+    }
+  ],
+  "composer_system_append": "",
+  "video_sfx_system_append": ""
+}

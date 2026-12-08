@@ -1,9 +1,9 @@
 #!/bin/zsh
-# Build & Package an OTA Auto-Update release for FCXP x Multiplysound (GitHub Releases or Custom Server)
+# Build & Package an OTA Auto-Update release for TNDP x FCXPVN x Multiplysound (GitHub Releases or Custom Server)
 # Usage:
 #   ./scripts/publish_release.sh <version> "<release_notes>" [github_owner/repo] [--upload]
 # Example:
-#   ./scripts/publish_release.sh 1.3.0 "Thêm tính năng mới và tối ưu tốc độ" ntvmedia35/fcxp-x-multiplysound --upload
+#   ./scripts/publish_release.sh 1.3.0 "Thêm tính năng mới và tối ưu tốc độ" ntvmedia35/tndp-x-fcxpvn-x-multiplysound --upload
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -15,7 +15,7 @@ DO_UPLOAD="${4:-}"
 
 if [ -z "$NEW_VER" ]; then
   echo "Cách dùng: ./scripts/publish_release.sh <phiên_bản> \"<ghi_chú_cập_nhật>\" [owner/repo] [--upload]"
-  echo "Ví dụ:     ./scripts/publish_release.sh 1.3.0 \"Thêm preset và tối ưu Video AI\" ntvmedia35/fcxp-x-multiplysound --upload"
+  echo "Ví dụ:     ./scripts/publish_release.sh 1.3.0 \"Thêm preset và tối ưu Video AI\" ntvmedia35/tndp-x-fcxpvn-x-multiplysound --upload"
   exit 1
 fi
 
@@ -26,7 +26,7 @@ import json, sys, os
 ver = sys.argv[1]
 repo = sys.argv[2]
 path = "update_config.json"
-cfg = {"version": "1.0.0", "build": 1, "github_repo": "ntvmedia35/fcxp-x-multiplysound", "manifest_url": "", "remote_config_url": ""}
+cfg = {"version": "1.0.0", "build": 1, "github_repo": "ntvmedia35/tndp-x-fcxpvn-x-multiplysound", "manifest_url": "", "remote_config_url": ""}
 if os.path.exists(path):
     with open(path) as f:
         cfg.update(json.load(f))
@@ -49,11 +49,11 @@ REL_DIR="$ROOT/dist/release"
 rm -rf "$REL_DIR"
 mkdir -p "$REL_DIR"
 
-ZIP_NAME="FCXP-x-Multiplysound-App-${NEW_VER}.zip"
+ZIP_NAME="TNDP-x-FCXPVN-x-Multiplysound-MacOS-${NEW_VER}.zip"
 ZIP_PATH="$REL_DIR/$ZIP_NAME"
 
 # Create compact app-only OTA zip preserving macOS signatures & resource forks
-ditto -c -k --sequesterRsrc --keepParent "$ROOT/dist/FCXP x Multiplysound.app" "$ZIP_PATH"
+ditto -c -k --sequesterRsrc --keepParent "$ROOT/dist/TNDP x FCXPVN x Multiplysound.app" "$ZIP_PATH"
 
 SHA256=$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')
 SIZE_BYTES=$(stat -f%z "$ZIP_PATH")
@@ -120,7 +120,7 @@ if [[ "$GH_REPO" == "--upload" || "$DO_UPLOAD" == "--upload" ]] && [ -n "$FINAL_
         "$REL_DIR/version.json" \
         "$REL_DIR/remote_config.json" \
         --repo "$FINAL_REPO" \
-        --title "FCXP x Multiplysound v${NEW_VER}" \
+        --title "TNDP x FCXPVN x Multiplysound v${NEW_VER}" \
         --notes "${NOTES}"$'\n\n'"SHA-256: \`${SHA256}\`"
     fi
     echo "✓ Đã phát hành thành công! Mọi người dùng mở app sẽ tự nhận bản cập nhật v${NEW_VER}."

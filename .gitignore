@@ -3,3 +3,7 @@ dist/
 .DS_Store
 *.xcuserdata
 .swiftpm/
+windows-app/node_modules/
+windows-app/dist/
+windows-app/release/
+*.log

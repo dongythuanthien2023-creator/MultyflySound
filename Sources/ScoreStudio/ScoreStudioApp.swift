@@ -12,7 +12,7 @@ struct ScoreStudioApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("FCXP x Multiplysound") {
+        WindowGroup("TNDP x FCXPVN x Multiplysound") {
             ContentView()
                 .environmentObject(store)
                 .environmentObject(audio)

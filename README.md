@@ -1,119 +1,93 @@
-# FCXP x Multiplysound (macOS)
+# TNDP x FCXPVN x Multiplysound (macOS & Windows 10/11)
 
-Ứng dụng macOS gốc (SwiftUI + AVAudioEngine + Accelerate + Apple Vision) dành cho quản lý, dò tông, xếp lớp (Stack), soạn nhạc AI và tự động nhận diện Video ghép SFX trên bộ thư viện âm thanh điện ảnh **Multiply Sound** & kho cá nhân:
+Bộ phần mềm Studio **miễn phí 100% & mã nguồn mở (MIT)** hỗ trợ song song **macOS (Apple Silicon & Intel)** và **Windows 10/11 (64-bit)** với giao diện Obsidian-Gold đồng nhất 1:1 — chuyên quản lý thư viện 12 tông, tự động dò tông (Key + BPM), xếp lớp đa kênh (Stack), **AI Soạn nhạc phim** và **AI Tự nhận dạng Video & Ghép SFX trực quan ngay bên dưới Video**.
 
-- `FILM SCORE SOUND PACK pt 1` & `FILM SCORE SOUND PACK pt 2`
-- `Multiply Sound - Film Score Collection Vol 3`
-- `Multiply Sound CHPTRS Film` (`Film Score Collection - Ambient`)
+![TNDP x FCXPVN x Multiplysound](screenshots/overview.png)
 
-![FCXP x Multiplysound](screenshots/overview.png)
+---
 
-## 📥 Link Tải Ứng Dụng & Bộ Thư Viện Âm Thanh
+## 📥 Link Tải Chính Thức (macOS · Windows · Bộ Thư Viện Âm Thanh)
 
-- **Tải ứng dụng `FCXP x Multiplysound.app` cho macOS 14+ (Releases):**
-  https://github.com/ntvmedia35/fcxp-x-multiplysound/releases/latest
-- **Tải trọn bộ Thư viện âm thanh (Dropbox):**
+### 1. Bản dành cho macOS (macOS 14+ · Apple Silicon M1/M2/M3/M4 & Intel)
+- 🍎 **Tải trực tiếp gói ứng dụng `.zip`:**
+  https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-MacOS-1.2.0.zip
+
+### 2. Bản dành cho Windows 10 / Windows 11 (64-bit)
+- 🪟 **Bản Cài Đặt chuẩn (`Setup .exe` — tạo biểu tượng Desktop & hỗ trợ tự cập nhật ngầm OTA):**
+  https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-Windows-Setup-1.2.0.exe
+- ⚡ **Bản Chạy Ngay không cần cài đặt (`Portable .exe`):**
+  https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-Windows-Portable-1.2.0.exe
+
+### 3. Trọn bộ Thư Viện Âm Thanh 12 Tông Chính Thức (Dropbox)
+- 📦 **Link tải bộ Thư viện Âm thanh (Dropbox):**
   https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0
-  *(Sau khi tải về, mở app → chọn **Giải nén** hoặc trỏ tới thư mục vừa giải nén là dùng ngay).*
+  *(Tải file `.zip` từ Dropbox về máy → mở ứng dụng **TNDP x FCXPVN x Multiplysound** → bấm **Chọn file nén & giải nén…** hoặc trỏ tới thư mục vừa giải nén là dùng ngay!)*
+
+- 🔗 **Trang tổng hợp các bản phát hành (GitHub Releases):**
+  https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/latest
 
 ---
 
-## Tính năng mới (phiên bản này)
+## ✨ Tính Năng Nổi Bật (Đồng nhất 1:1 trên cả macOS & Windows)
 
-- **Tự cập nhật ngay trong App (OTA Auto-Update) & Cấu hình nóng từ xa (Remote Config)**:
-  - **Không cần tải lại app thủ công**: Menu *FCXP x Multiplysound → Kiểm tra cập nhật…* (hoặc mục *Kiểm tra cập nhật…* ở thanh bên / tab *Cập nhật & Đám mây* trong Cài đặt `⌘,`). Khi có bản mới trên **GitHub Releases** (`ntvmedia35/fcxp-x-multiplysound`), thanh công cụ hiện nút **`Cập nhật vX.Y.Z`** — bấm 1 chạm là app tự tải gói ~3 MB, kiểm tra bảo mật `SHA-256`, tự ghi đè `FCXP x Multiplysound.app` và tự khởi động lại, **giữ nguyên 100% API key, thư viện và dự án**. Hỗ trợ cả cập nhật ngoại tuyến từ file `.zip`.
-  - **Cập nhật nóng không cần khởi động lại (`remote_config.json`)**: Tự động đồng bộ thêm model AI mới (ChatGPT / DeepSeek / Gemini), thêm preset gợi ý soạn nhạc mới, tinh chỉnh prompt và từ khoá phân loại SFX ngay khi mở app.
-  - **Phát hành bản mới bằng 1 lệnh**: Chạy `./scripts/publish_release.sh 1.3.0 "Nội dung bản mới" ntvmedia35/fcxp-x-multiplysound --upload` để tự động tăng số phiên bản, biên dịch, tạo gói `.zip` + `SHA-256` + `version.json` và đẩy lên GitHub Releases.
-- **Video AI SFX & Stack trực quan ngay dưới Video (`Video AI SFX`)**:
-  - Kéo thả video (`.mp4`, `.mov`, `.m4v`) vào cửa sổ hoặc vào mục **Video AI SFX** ở thanh bên (phím tắt `⌃⌘O`).
-  - **Tự động nhận dạng video**: dùng `AVFoundation` + `Apple Vision` + Audio DSP để quét điểm chuyển cảnh (`cut`), cao trào chuyển động (`motionPeak`), chớp sáng (`flash`), nhận diện bối cảnh hình ảnh & chữ/logo xuất hiện trên màn hình (`titleCard`), trích xuất dải khung hình (`filmstrip`) và sóng âm gốc.
-  - **AI Phân tích & Ghép SFX khớp khung hình**: hỗ trợ **ChatGPT Vision (OpenAI)**, **Gemini Vision** (xem trực tiếp ảnh khung hình + mốc sự kiện), **DeepSeek 4.1 Flash / V4 / V3** và **Video AI Offline** với 3 chế độ (*Chỉ thêm SFX*, *SFX + Không gian*, *SFX + Nhạc nền*), tự động căn đỉnh Riser trúng điểm cắt/logo, căn Whoosh lướt qua điểm cắt và đặt Hit/Boom đúng khung hình (kết hợp cả kho Multiply Sound lẫn kho cá nhân bạn thêm vào).
-  - **Dòng thời gian Stack nằm ngay bên dưới Video**: phát đồng bộ thời gian thực Video + các lớp Stack, dải phim kèm ghim sự kiện bấm để nhảy khung hình, kéo chỉnh lớp có tự hút vào điểm cắt video (*Bắt điểm cắt*), chèn nhanh SFX tại con trỏ và xuất thẳng ra **Video MP4/MOV kèm SFX** (`⌃⌘E`), **FCPXML** (có cả clip video trên spine) hoặc **WAV**.
-- **AI Soạn nhạc đa kho (kết hợp Multiply Sound + Kho nhạc/SFX cá nhân)**:
-  - Ngay trong màn hình *AI Soạn nhạc*, mục **Kho nhạc khi soạn** cho phép chọn: **Kết hợp tất cả kho**, **Chỉ kho thêm vào**, hoặc **Chọn từng kho…** (bật/tắt từng bộ độc lập), kèm nút **Thêm kho nhạc / SFX…** (hoặc kéo thả thư mục trực tiếp vào khung).
-  - Bộ quét kho cá nhân tự động phân loại cả nhạc nền (Music, Drones, Rhythms, Drums) lẫn SFX (Booms, Risers, Whooshes, Hits, Transitions, Clicks, Ambience) và tự nhận diện Tông (Key) + BPM (lưu cache trên ổ đĩa) để AI (DeepSeek 4.1 Flash, Gemini & Offline) phối hoà âm chuẩn xác không bị lệch tông.
-  - Kết quả bản phối hiển thị rõ số lớp lấy từ kho thêm vào và gắn nhãn tên kho trên từng lớp âm.
-- **Ẩn/hiện từng bộ (Vol)**: bấm biểu tượng mắt ở tiêu đề mỗi bộ trong thanh bên; bộ bị ẩn nằm ở mục *Đã ẩn* và bật lại bằng nút *Hiện*. Không xoá file.
-- **Xuất FCPXML**: Stack → nút *FCPXML* (hoặc `⌥⌘E`). Mỗi lớp là một clip trên timeline (kèm âm lượng + fade), trỏ tới file gốc. Dùng cho Final Cut Pro / DaVinci Resolve.
-- **Cài đặt lần đầu**: khi chưa có thư viện, app hiện hướng dẫn mở trang tải, giải nén file .zip/.rar/.7z đã tải, hoặc chọn thư mục có sẵn.
+1. **🎬 Video AI SFX & Dòng thời gian Stack trực quan ngay dưới Video**
+   - Kéo thả video (`.mp4`, `.mov`, `.mkv`, `.m4v`) trực tiếp vào mục **Video AI SFX**.
+   - **Tự động nhận dạng video**: Quét điểm chuyển cảnh (`Hard Cut`), chuyển động mạnh (`Motion Peak`), chớp sáng (`Flash`), khung hình tiêu đề/logo (`Title Card`), trích xuất dải phim (`Filmstrip`) và sóng âm gốc.
+   - **AI Phân tích & Ghép SFX chuẩn khung hình**: Hỗ trợ **ChatGPT Vision (OpenAI)**, **DeepSeek 4.1 Flash**, **Google Gemini Vision** và **Offline Video AI** (dùng miễn phí không cần mạng/API key). Tự căn đỉnh *Riser* nổ đúng khung hình cắt/logo, *Whoosh* lướt đúng điểm chuyển cảnh, *Hit/Boom* dậm đúng nhịp.
+   - **Stack nằm ngay bên dưới Video**: Xem trước đồng bộ thời gian thực, kéo/cắt clip có tự hút vào điểm cắt video (*Bắt điểm cắt*), xuất thẳng ra **Video MP4 kèm SFX**, **Timeline FCPXML 1.9** (cho Final Cut Pro, DaVinci Resolve, Premiere Pro) hoặc **WAV 24-bit / 48 kHz (kèm Peak Limiter)**.
+
+2. **🎼 AI Soạn Nhạc Phim Đa Thư Viện (Multi-Library Film Score Composer)**
+   - Mô tả cảnh phim bằng tiếng Việt tự nhiên → AI tự chọn Tông + BPM, dựng cấu trúc *Mở màn → Trầm lắng → Dồn dập → Cao trào* và phối từ 6–14 lớp âm thanh hoà âm chuẩn nhạc lý.
+   - Cho phép **Kết hợp tất cả kho** (trộn mượt thư viện Multiply Sound 12 tông với mọi thư mục nhạc/SFX riêng trong *Kho của tôi*).
+
+3. **🎹 Quản Lý Thư Viện 12 Tông & Tự Dò Tông Bài Nhạc Tham Chiếu**
+   - Thả bất kỳ bài nhạc nền nào vào thanh đáy → thuật toán **Temperley Chroma FFT** tự dò Tông (`Key` + `Camelot 8A`) và `BPM`, đồng thời tự động chuyển toàn bộ hàng nghìn hiệu ứng âm thanh trong thư viện sang đúng tông đó.
+   - **Kéo thả trực tiếp (Native Drag & Drop)** từ ứng dụng sang Timeline của **Final Cut Pro, Premiere Pro, DaVinci Resolve, CapCut PC, Finder / Windows Explorer**.
+
+4. **🔄 Tự Cập Nhật 1 Chạm Ngay Trong App (OTA Auto-Update + Hot Remote Config)**
+   - Không cần tải lại thủ công: khi có phiên bản mới trên GitHub Releases, ứng dụng hiện nút **`Cập nhật vX.Y.Z`** để tự tải, kiểm tra mã bảo mật `SHA-256` và tự nâng cấp tại chỗ trên cả macOS (`.app`) lẫn Windows (`.exe`), giữ nguyên 100% dữ liệu & API Key.
+   - Tự động đồng bộ nóng (`remote_config.json`) danh sách Model AI mới, Preset soạn nhạc mới và luật phân loại SFX mà không cần cài lại ứng dụng.
 
 ---
 
-## Cấu trúc thư mục đóng gói
+## 🗂 Kiến Trúc Mã Nguồn Mở
 
 ```text
-FCXP-x-Multiplysound-Package/
-├── FCXP x Multiplysound.app/      # Ứng dụng macOS đã biên dịch sẵn (chạy trực tiếp)
-├── README.md                      # Tài liệu hướng dẫn & kiến trúc mã nguồn
-└── SourceCode/                    # Toàn bộ mã nguồn SwiftPM đầy đủ
-    ├── Package.swift              # Khai báo Swift Package (macOS 14+)
-    ├── Sources/
-    │   └── ScoreStudio/
-    │       ├── ScoreStudioApp.swift   # Điểm vào ứng dụng, Menu lệnh & Snapshot
-    │       ├── Models.swift           # Mô hình Nhạc lý (Tông, Vòng quãng 5, Camelot, SoundItem)
-    │       ├── LibraryScanner.swift   # Bộ quét đa cấu trúc (Sound-first & Key-first, lọc CJK)
-    │       ├── LibraryStore.swift     # Quản lý trạng thái toàn cục, Stack & điều phối đa AI
-    │       ├── AudioManager.swift     # AVAudioEngine phát thử, phát Stack & xuất WAV 24-bit/48kHz
-    │       ├── KeyDetector.swift      # Dò tông (Temperley chroma FFT) & ước tính BPM bài tham chiếu
-    │       ├── Waveform.swift         # Tính toán & lưu đệm dạng sóng + RealFFT (Accelerate/vDSP)
-    │       ├── Composer.swift         # AI Soạn nhạc (ChatGPT OpenAI, DeepSeek 4.1 Flash, Gemini & Offline)
-    │       ├── QuotaMonitor.swift     # Theo dõi hạn mức, số dư & kiểm tra độ trễ các model AI
-    │       ├── ContentView.swift      # Bố cục chính, Thanh bên, Thanh chọn tông & Bộ lọc
-    │       ├── SoundListView.swift    # Danh sách âm thanh, phím tắt & kéo thả sang phần mềm dựng
-    │       ├── InspectorView.swift    # Bảng chi tiết, đàn Piano chọn tông & gợi ý dựng phim
-    │       ├── StackView.swift        # Bàn dựng nhiều lớp (offset, trim, fade in/out, xuất WAV)
-    │       ├── ComposerView.swift     # Giao diện AI Soạn nhạc & Cài đặt API (ChatGPT / DeepSeek / Gemini)
-    │       ├── VideoAnalyzer.swift    # Tự nhận dạng Video (cắt cảnh, chuyển động, Apple Vision & chữ/logo)
-    │       ├── VideoSFXComposer.swift # AI Phân tích & Ghép SFX khớp khung hình + Xuất Video MP4/MOV
-    │       ├── VideoStudioView.swift  # Bàn dựng Video ở trên + Filmstrip & các lớp Stack ngay bên dưới
-    │       ├── Updater.swift          # Tự cập nhật OTA trong app (SHA-256, đổi .app tự động) & Remote Config
-    │       ├── UpdaterView.swift      # Cửa sổ Cập nhật 1 chạm & Tab cài đặt nguồn GitHub / Server
-    │       ├── ReferenceDock.swift    # Thanh nhạc tham chiếu dưới đáy cửa sổ
-    │       ├── DoctorView.swift       # Kiểm tra sức khoẻ thư viện & dọn file rác/WAV giả
-    │       ├── Components.swift       # Thành phần UI dùng chung, Vòng quãng 5 & AppKitKeyField
-    │       ├── SelfTest.swift         # Các lệnh kiểm thử CLI (--scan, --detect, --compose, --personal, --fcpxml...)
-    │       ├── FCPXMLExport.swift     # Xuất Stack sang FCPXML 1.9
-    │       └── SetupView.swift        # Màn hình cài đặt lần đầu (giải nén pack, chọn thư mục)
-    ├── update_config.json         # Khai báo phiên bản, build & nguồn GitHub Repo / URL cập nhật OTA
-    ├── remote_config.json         # Cấu hình nóng từ xa (model AI, preset gợi ý, từ khoá SFX)
-    └── scripts/
-        ├── build_app.sh           # Script biên dịch Release và đóng gói thành FCXP x Multiplysound.app
-        ├── publish_release.sh     # Đóng gói bản cập nhật OTA (.zip + SHA-256 + version.json) & đẩy GitHub Releases
-        ├── make_icon.swift        # Sinh bộ ảnh biểu tượng ứng dụng bằng CoreGraphics
-        └── pack_icns.py           # Đóng gói biểu tượng thành chuẩn AppIcon.icns của macOS
+tndp-x-fcxpvn-x-multiplysound/
+├── Sources/ScoreStudio/           # Mã nguồn gốc macOS (SwiftUI + AVAudioEngine + Accelerate + Apple Vision)
+├── Package.swift                  # Khai báo Swift Package Manager (macOS 14+)
+├── scripts/                       # Script biên dịch macOS (.app) & phát hành OTA (publish_release.sh)
+├── windows-app/                   # Mã nguồn gốc Windows 10/11 (Electron + React 18 + TypeScript + WebAudio + FFmpeg)
+│   ├── src/core/                  # Lõi nhạc lý 12 tông, FFT KeyDetector, Scanner, AI Composer & FCPXML 1.9
+│   ├── src/main/                  # Tiến trình hệ thống Windows, kéo thả NLE, ghép Video FFmpeg & OTA Updater
+│   ├── src/renderer/              # Giao diện Obsidian-Gold 1:1, WebAudio 24-bit Limiter & Nhận dạng Video
+│   └── package.json               # Cấu hình đóng gói NSIS Setup (.exe) & Portable (.exe)
+├── .github/workflows/             # GitHub Actions tự động kiểm thử & build bộ cài Windows (.exe)
+├── update_config.json             # Cấu hình kênh cập nhật tự động OTA
+└── remote_config.json             # Cấu hình đám mây (Model AI, Preset gợi ý, luật phân loại SFX)
 ```
 
----
+## 🛠 Tự Biên Dịch Từ Mã Nguồn
 
-## Cách chạy ngay
-
-Mở trực tiếp file **`FCXP x Multiplysound.app`** trong thư mục này (hoặc kéo vào `/Applications`).
-
-Mặc định ứng dụng tự quét thư mục `/Volumes/Lexar/Tai Nguyen/SFX`. Bạn có thể đổi sang bất kỳ thư mục nào qua menu **Tệp → Chọn thư mục thư viện… (`⌘O`)**.
-
----
-
-## Cách tự biên dịch lại từ mã nguồn (`SourceCode`)
-
-Yêu cầu: macOS 14.0+ đã cài Xcode hoặc Xcode Command Line Tools (`swift --version` >= 5.9).
-
+### Trên macOS (macOS 14+ · Xcode / Swift 5.9+)
 ```bash
-cd SourceCode
 chmod +x scripts/build_app.sh
 ./scripts/build_app.sh
+# Kết quả: dist/TNDP x FCXPVN x Multiplysound.app
 ```
 
-Sau khi chạy xong, gói ứng dụng mới sẽ nằm tại `SourceCode/dist/FCXP x Multiplysound.app`.
-
-### Một số lệnh kiểm tra nhanh qua Terminal
-
+### Trên Windows 10/11 (Node.js 20+)
 ```bash
-# Quét thử thư viện và in thống kê
-"./dist/FCXP x Multiplysound.app/Contents/MacOS/ScoreStudio" --scan "/Volumes/Lexar/Tai Nguyen/SFX"
-
-# Dò tông và BPM của một bài nhạc bất kỳ
-"./dist/FCXP x Multiplysound.app/Contents/MacOS/ScoreStudio" --detect "/đường/dẫn/bài_nhạc.mp3"
-
-# Soạn thử một bản phối từ mô tả tiếng Việt
-"./dist/FCXP x Multiplysound.app/Contents/MacOS/ScoreStudio" --compose "/Volumes/Lexar/Tai Nguyen/SFX" "Intro hành động 30 giây kịch tính"
+cd windows-app
+npm install
+npm run selftest
+npm run dist:win
+# Kết quả trong windows-app/release/:
+# - TNDP-x-FCXPVN-x-Multiplysound-Windows-Setup-1.2.0.exe
+# - TNDP-x-FCXPVN-x-Multiplysound-Windows-Portable-1.2.0.exe
 ```
+
+---
+
+## 📜 Giấy Phép
+Phát hành công khai theo giấy phép **MIT License** — hoàn toàn miễn phí cho cộng đồng dựng phim & sáng tạo nội dung.

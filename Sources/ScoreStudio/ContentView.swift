@@ -52,7 +52,7 @@ struct ContentView: View {
             }
         }
         .searchable(text: $store.searchText, placement: .sidebar, prompt: "Tìm âm thanh (cello, riser, piano…)")
-        .navigationTitle("FCXP x Multiplysound")
+        .navigationTitle("TNDP x FCXPVN x Multiplysound")
         .navigationSubtitle(subtitle)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
