@@ -1,0 +1,10 @@
+{
+  "version": "1.2.0",
+  "build": 12,
+  "published_at": "2026-12-08",
+  "notes": "FCXP x Multiplysound v1.2.0: AI Soạn nhạc đa kho, Video AI SFX trực quan dưới Video, tích hợp ChatGPT / DeepSeek 4.1 Flash / Gemini và Tự cập nhật OTA ngay trong app.",
+  "zip_url": "https://github.com/ntvmedia35/fcxp-x-multiplysound/releases/download/v1.2.0/FCXP-x-Multiplysound-App-1.2.0.zip",
+  "sha256": "c637126a4a3fc881ff89f9b343e064966dd9ee56d1c27fc309fc9f13e86cabd3",
+  "size_bytes": 3542774,
+  "remote_config_url": "https://raw.githubusercontent.com/ntvmedia35/fcxp-x-multiplysound/main/remote_config.json"
+}
