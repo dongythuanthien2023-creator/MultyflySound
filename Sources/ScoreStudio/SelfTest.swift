@@ -1,0 +1,235 @@
+import Foundation
+
+/// Command-line diagnostics: `ScoreStudio --scan <dir>` / `--detect <file>` / `--render <dir> <out.wav>`
+enum SelfTest {
+    static func runIfRequested() {
+        let args = CommandLine.arguments
+        if args.contains("--snapshot") { LibraryStore.suspendPersistence = true }
+        if let i = args.firstIndex(of: "--video-test"), i + 2 < args.count {
+            let videoURL = URL(fileURLWithPath: args[i + 1])
+            let sfxRoot = URL(fileURLWithPath: args[i + 2])
+            let outVideoURL: URL? = (i + 3 < args.count) ? URL(fileURLWithPath: args[i + 3]) : nil
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    let personal = LibraryScanner.scanPersonal(root: sfxRoot)
+                    let scanned = LibraryScanner.scan(root: sfxRoot)
+                    let items = scanned.contains(where: { $0.pack != sfxRoot.lastPathComponent }) ? scanned : (personal.isEmpty ? scanned : personal)
+                    let analysis = try await VideoAnalyzer.analyze(url: videoURL)
+                    print("video analyzed: \(analysis.width)x\(analysis.height) @ \(String(format: "%.1f", analysis.fps))fps dur=\(String(format: "%.2f", analysis.duration))s shots=\(analysis.shots.count) filmstrip=\(analysis.filmstrip.count) hasAudio=\(analysis.hasAudio)")
+                    print("overview: \(analysis.overviewSummary)")
+                    for ev in analysis.events {
+                        print(String(format: "  event %5.2fs  %-12@  %.0f%%  %@", ev.time, ev.kind.rawValue as NSString, ev.strength * 100, ev.detail as NSString))
+                    }
+                    let req = VideoSFXRequest(analysis: analysis, mode: .sfxAndAmbience, density: .balanced, hint: "Nhấn mạnh chuyển cảnh và logo cuối", forcedKey: nil, preferAddedLibraries: true, seed: 42)
+                    let arr = VideoSFXComposer.composeOffline(req, items: items)
+                    print("video sfx composed: \(arr.title) | lanes=\(arr.lanes.count)")
+                    let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+                    for l in arr.lanes {
+                        if let it = byID[l.itemID] {
+                            let len = l.effectiveLength(fileDuration: it.duration)
+                            print(String(format: "  %5.2f→%5.2f  vol %.2f  %-24@  %@", l.offset, l.offset + len, l.volume, it.name as NSString, (l.note ?? "") as NSString))
+                        }
+                    }
+                    if let outURL = outVideoURL {
+                        let mixLanes: [MixLane] = arr.lanes.compactMap { l in
+                            guard let it = byID[l.itemID] else { return nil }
+                            let r = it.resolve(project: arr.key, relativeMatch: true, override: l.keyOverride)
+                            return MixLane(url: r.url, offset: l.offset, volume: l.volume, length: l.length, fadeIn: l.fadeIn ?? 0, fadeOut: l.fadeOut ?? 0)
+                        }
+                        try await VideoExporter.export(videoURL: videoURL, lanes: mixLanes, originalVideoVolume: 0.7, muteOriginalVideo: false, to: outURL)
+                        print("exported video with sfx -> \(outURL.path)")
+                    }
+                } catch {
+                    print("video-test error: \(error)")
+                    exit(1)
+                }
+                sem.signal()
+            }
+            sem.wait()
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--personal"), i + 1 < args.count {
+            let items = LibraryScanner.scanPersonal(root: URL(fileURLWithPath: args[i + 1]))
+            print("personal items: \(items.count)")
+            for it in items {
+                let keyStr: String
+                if it.variants.count == 1, let r = it.availableRoots.first {
+                    keyStr = PitchClass.name(r) + (it.tonality == .minor ? "m" : "")
+                } else {
+                    keyStr = it.tonality.rawValue
+                }
+                print(String(format: "  %-14@ %-30@ key=%-6@ bpm=%-4@ %5.1fs %@",
+                             it.category as NSString, it.name as NSString, keyStr as NSString,
+                             (it.bpm.map { "\($0)" } ?? "-") as NSString, it.duration,
+                             it.isOneShot ? "1shot" as NSString : "" as NSString))
+            }
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--compose-blend"), i + 3 < args.count {
+            let mainItems = LibraryScanner.scan(root: URL(fileURLWithPath: args[i + 1]))
+            let personalItems = LibraryScanner.scanPersonal(root: URL(fileURLWithPath: args[i + 2]))
+            let all = mainItems + personalItems
+            let prompt = args[i + 3]
+            let req = ComposeRequest(prompt: prompt, duration: 30, forcedKey: nil, forcedBPM: nil, seed: 42, preferAddedLibraries: true)
+            let (catJSON, catMap) = GeminiComposer.catalog(all, seed: 42)
+            let (uPrompt, _, _) = GeminiComposer.buildUserPrompt(req, items: all, catalogJSON: catJSON)
+            let addedInCat = catMap.values.filter { $0.id.hasPrefix("my:") }.count
+            print("catalog pool: \(catMap.count) total (\(addedInCat) user_added) | prompt has MULTI-LIBRARY BLEND: \(uPrompt.contains("MULTI-LIBRARY BLEND"))")
+            let a = OfflineComposer.compose(req, items: all)
+            let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+            let addedLanes = a.lanes.filter { byID[$0.itemID]?.id.hasPrefix("my:") == true }
+            print("offline blend: \(a.title) | \(a.key.name) \(a.bpm)bpm | lanes=\(a.lanes.count) (user_added=\(addedLanes.count))")
+            for l in a.lanes {
+                let it = byID[l.itemID]!
+                let src = it.id.hasPrefix("my:") ? "[\(it.pack)]" : "[Multiply]"
+                let len = l.effectiveLength(fileDuration: it.duration)
+                print(String(format: "  %5.1f→%5.1f  %-16@ %-26@ %@", l.offset, l.offset + len, src as NSString, it.name as NSString, (l.note ?? "") as NSString))
+            }
+            let aOnly = OfflineComposer.compose(ComposeRequest(prompt: prompt, duration: 20, forcedKey: nil, forcedBPM: nil, seed: 7, preferAddedLibraries: false), items: personalItems)
+            print("added-only compose: \(aOnly.title) | \(aOnly.key.name) \(aOnly.bpm)bpm | lanes=\(aOnly.lanes.count)")
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--fcpxml"), i + 2 < args.count {
+            let items = LibraryScanner.scan(root: URL(fileURLWithPath: args[i + 1]))
+            let key = MusicalKey(root: 9, mode: .minor)
+            let picks = items.filter { $0.hasKeys }.prefix(3)
+            var clips: [FCPXMLExporter.Clip] = []
+            for (n, it) in picks.enumerated() {
+                let r = it.resolve(project: key, relativeMatch: true, override: nil)
+                clips.append(.init(url: r.url, name: it.name, offset: Double(n) * 2.5, length: min(it.duration, 12), fileDuration: it.duration, volume: 0.7, fadeIn: 1, fadeOut: 2))
+            }
+            let xml = FCPXMLExporter.build(projectName: "Self test", clips: clips, bpm: 120)
+            try? xml.write(toFile: args[i + 2], atomically: true, encoding: .utf8)
+            print("fcpxml written: \(clips.count) clips -> \(args[i + 2])")
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--scan"), i + 1 < args.count {
+            let t0 = Date()
+            let items = LibraryScanner.scan(root: URL(fileURLWithPath: args[i + 1]))
+            print("items: \(items.count) in \(String(format: "%.2f", Date().timeIntervalSince(t0)))s")
+            var byCat: [String: Int] = [:]
+            for it in items { byCat[it.pack + " / " + it.category + (it.subcategory.map { " / \($0)" } ?? ""), default: 0] += 1 }
+            for (k, v) in byCat.sorted(by: { $0.key < $1.key }) { print("  \(v)\t\(k)") }
+            for it in items {
+                print(String(format: "%-34@ %-12@ bpm=%-4@ keys=%2d dur=%6.1f %@ | %@",
+                             it.name as NSString, it.tonality.label as NSString,
+                             (it.bpm.map { "\($0)" } ?? "-") as NSString, it.variants.count, it.duration,
+                             it.isOneShot ? "1shot" as NSString : "" as NSString, it.rawName as NSString))
+            }
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--detect"), i + 1 < args.count {
+            for path in args[(i + 1)...] {
+                do {
+                    let t0 = Date()
+                    let r = try KeyDetector.analyze(url: URL(fileURLWithPath: path))
+                    let cands = r.candidates.map { "\($0.key.shortName)=\(String(format: "%.2f", $0.score))" }.joined(separator: " ")
+                    print("\((path as NSString).lastPathComponent): \(r.key.name) conf=\(String(format: "%.2f", r.confidence)) bpm=\(r.bpm.map { String(format: "%.1f", $0) } ?? "-") [\(cands)] \(String(format: "%.2f", Date().timeIntervalSince(t0)))s")
+                } catch {
+                    print("\(path): error \(error)")
+                }
+            }
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--render"), i + 2 < args.count {
+            let items = LibraryScanner.scan(root: URL(fileURLWithPath: args[i + 1]))
+            let key = MusicalKey(root: 9, mode: .minor)
+            let picks = items.filter { $0.hasKeys }.prefix(3)
+            let lanes = picks.enumerated().map { idx, it in
+                MixLane(url: it.resolve(project: key, relativeMatch: true, override: nil).url, offset: Double(idx) * 2, volume: 0.8)
+            }
+            do {
+                try AudioManager.renderMix(lanes: Array(lanes), to: URL(fileURLWithPath: args[i + 2]))
+                print("rendered \(lanes.count) lanes: " + picks.map { $0.name }.joined(separator: ", "))
+            } catch { print("render error \(error)") }
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--bench"), i + 1 < args.count {
+            let items = LibraryScanner.scan(root: URL(fileURLWithPath: args[i + 1])).filter { $0.hasKeys }
+            var exact = 0, rootOK = 0, sameScale = 0, total = 0
+            for it in items {
+                for r in [it.availableRoots.first!, it.availableRoots[it.availableRoots.count / 2]] {
+                    guard let u = it.variants[r] else { continue }
+                    let stem = u.deletingPathExtension().lastPathComponent
+                    let isMinorFile = stem.range(of: #"[A-G][#b]?m[\):\-]"#, options: .regularExpression) != nil
+                    let mode: KeyMode = isMinorFile || it.tonality == .minor ? .minor : .major
+                    let expected = MusicalKey(root: r, mode: mode)
+                    guard let res = try? KeyDetector.analyze(url: u) else { continue }
+                    total += 1
+                    if res.key == expected { exact += 1 }
+                    if res.key.root == expected.root { rootOK += 1 }
+                    if res.key == expected || res.key == expected.relative { sameScale += 1 }
+                }
+            }
+            print("profile=\(KeyDetector.profileSet) n=\(total) exact=\(exact) root=\(rootOK) sameScale=\(sameScale)")
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--compose"), i + 2 < args.count {
+            let items = LibraryScanner.scan(root: URL(fileURLWithPath: args[i + 1]))
+            let prompt = args[i + 2]
+            let intent = PromptParser.parse(prompt)
+            print("intent: dur=\(intent.duration) mode=\(intent.mode) matched=\(intent.matched) key=\(intent.explicitKey?.name ?? "-") bpm=\(intent.bpm.map(String.init) ?? "-")")
+            let a = OfflineComposer.compose(ComposeRequest(prompt: prompt, duration: nil, forcedKey: nil, forcedBPM: nil, seed: 42), items: items)
+            print("\(a.title) | \(a.key.name) \(a.bpm)bpm \(a.duration)s")
+            print(a.summary)
+            let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            for l in a.lanes {
+                let it = byID[l.itemID]!
+                let len = l.effectiveLength(fileDuration: it.duration)
+                print(String(format: "  %5.1f→%5.1f  vol %.2f fi %.1f fo %.1f  %-26@ %@", l.offset, l.offset + len, l.volume,
+                             l.fadeIn ?? 0, l.fadeOut ?? 0, it.name as NSString, (l.note ?? "") as NSString))
+            }
+            if i + 3 < args.count {
+                let lanes = a.lanes.compactMap { l -> MixLane? in
+                    guard let it = byID[l.itemID] else { return nil }
+                    let r = it.resolve(project: a.key, relativeMatch: true, override: l.keyOverride)
+                    return MixLane(url: r.url, offset: l.offset, volume: l.volume, length: l.length, fadeIn: l.fadeIn ?? 0, fadeOut: l.fadeOut ?? 0)
+                }
+                do { try AudioManager.renderMix(lanes: lanes, to: URL(fileURLWithPath: args[i + 3])); print("rendered → \(args[i + 3])") }
+                catch { print("render error \(error)") }
+            }
+            exit(0)
+        }
+        if args.contains("--quota-test") {
+            let sample = """
+            {"error":{"code":429,"message":"You exceeded your current quota. Please retry in 23.5s.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests","quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"250"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"23s"}]}}
+            """
+            let json = (try? JSONSerialization.jsonObject(with: Data(sample.utf8))) as? [String: Any] ?? [:]
+            let q = QuotaInfo.parse(json, message: "You exceeded your current quota. Please retry in 23.5s.")
+            print(q, "→", GeminiError.quota(q).localizedDescription)
+            print("next reset:", QuotaMonitor.nextReset)
+            print(GeminiClient.arrangerModels(["gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.8-flash-tts", "gemini-4-carbon", "gemini-omni-1.2-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-pro-latest", "gemini-3.5-transcribe"]))
+            let dsSample = """
+            ```json
+            {"title":"Intro DeepSeek","summary":"Thử giải mã JSON DeepSeek","key_root":"D","key_mode":"Minor","bpm":120.0,"duration":30,"sections":[{"name":"Mở màn","start":0,"end":30,"energy":0.8,"description":"Kịch tính"}],"layers":[{"sound_id":"s1","start":0,"length":20,"volume":0.7,"reason":"Lớp nền"}]}
+            ```
+            """
+            let dummy = SoundItem(id: "d1", name: "Pad", rawName: "Pad", pack: "P", categoryID: "P/C", category: "Pads", subcategory: nil, order: 1, categoryOrder: 1, tonality: .minor, bpm: nil, isOneShot: false, variants: [:], singleURL: URL(fileURLWithPath: "/tmp/a.wav"), duration: 30, sampleRate: 44100)
+            let arr = try! GeminiComposer.buildArrangement(from: dsSample, req: ComposeRequest(prompt: "test", duration: 30, forcedKey: nil, forcedBPM: nil, seed: 1), items: [dummy], map: ["s1": dummy], bpms: [90, 120], engineLabel: "DeepSeek · deepseek-chat", usage: TokenUsage(prompt: 1000, output: 200, total: 1200))
+            print("deepseek decode ok:", arr.title, arr.key.name, arr.bpm, arr.engine, arr.lanes.count)
+            print("deepseek rank:", DeepSeekClient.arrangerModels(["deepseek-chat", "deepseek-reasoner", "deepseek-flash", "deepseek-v4-pro"]))
+            print("deepseek key fix:", DeepSeekClient.normalizeKey("c9b95b1234567890abcdef123456f1b1"))
+            print("openai rank:", OpenAIClient.arrangerModels(["gpt-4o", "whisper-1", "gpt-5-mini", "gpt-4.1-mini", "text-embedding-3-large", "gpt-5", "o4-mini"]))
+            print("openai key parse:", OpenAIClient.normalizeKey("OPENAI_API_KEY=\"sk-proj-AbCdEf1234567890_XyZ987654\""))
+            print("semver check:", SemVer("1.3.0") > SemVer("1.2.0"), SemVer("v1.2.10") > SemVer("1.2.9"), SemVer("1.2.0") == SemVer("v1.2"))
+            let rcSample = """
+            {"config_version":3,"extra_sfx_rules":[{"category":"Whooshes","keywords":["hyperwhip"]}],"extra_composer_presets":[{"icon":"sparkles","title":"Preset Mây","prompt":"Nhạc thử"}]}
+            """
+            let rc = try! JSONDecoder().decode(RemoteConfig.self, from: Data(rcSample.utf8))
+            RemoteConfigStore.shared.apply(rc, persist: false)
+            print("remote config hot rule:", LibraryScanner.classifyPersonal(name: "Cinematic Hyperwhip 01") ?? "nil", "presets:", rc.extra_composer_presets?.count ?? 0)
+            Keychain.set("  \"Bearer sk-test-1234567890abcd\"\n ", "__selftest__")
+            let gotKey = Keychain.get("__selftest__") ?? ""
+            print("keychain roundtrip:", gotKey == "sk-test-1234567890abcd", Keychain.masked(gotKey))
+            Keychain.set("", "__selftest__")
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--peaks"), i + 1 < args.count {
+            let t0 = Date()
+            let p = WaveformCache.compute(url: URL(fileURLWithPath: args[i + 1]), buckets: 600)
+            print("peaks \(p.count) max=\(p.max() ?? 0) in \(Date().timeIntervalSince(t0))s")
+            exit(0)
+        }
+    }
+}
