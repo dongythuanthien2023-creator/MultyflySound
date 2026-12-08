@@ -5,13 +5,15 @@ import AppKit
 struct SetupView: View {
     @EnvironmentObject var store: LibraryStore
 
+    static let libraryDropboxURL = "https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0"
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 14) {
                     Image(systemName: "externaldrive.badge.plus").font(.system(size: 40)).foregroundStyle(Theme.accent)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Cài đặt lần đầu").font(.title.bold())
+                        Text("Cài đặt thư viện âm thanh").font(.title.bold())
                         Text(store.libraryExists
                              ? "Thư viện đã sẵn sàng."
                              : "Chưa thấy thư viện tại:\n\(store.rootPath)")
@@ -19,9 +21,22 @@ struct SetupView: View {
                     }
                 }
 
-                stepCard("1", "Tải pack", "Tải các pack Multiply Sound (file .zip) từ trang chính thức về máy.") {
-                    Button { NSWorkspace.shared.open(URL(string: "https://multiplysound.com/")!) } label: {
-                        Label("Mở multiplysound.com", systemImage: "safari")
+                stepCard("1", "Tải bộ thư viện âm thanh", "Tải trọn bộ thư viện âm thanh chuẩn 12 tông (file nén .zip) từ kho Dropbox về máy.") {
+                    HStack(spacing: 10) {
+                        Button {
+                            if let u = URL(string: Self.libraryDropboxURL) { NSWorkspace.shared.open(u) }
+                        } label: {
+                            Label("Tải thư viện âm thanh (Dropbox)", systemImage: "arrow.down.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(Self.libraryDropboxURL, forType: .string)
+                            store.showToast("Đã copy link tải thư viện Dropbox")
+                        } label: {
+                            Label("Copy link", systemImage: "doc.on.doc")
+                        }
                     }
                 }
 

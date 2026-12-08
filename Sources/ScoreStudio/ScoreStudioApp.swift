@@ -64,10 +64,12 @@ enum Snapshot {
         NSApp.windows.first { $0.isVisible }?.setContentSize(NSSize(width: 1500, height: 900))
         switch scenario {
         case "composer":
+            store.showInspector = false
             store.selection = .composer
             store.compose(prompt: "Intro 30 giây cho video hành động, kịch tính, có khoảng trầm lắng ở giữa rồi bùng nổ ở cuối, kết bằng một cú hit để hiện logo.",
                           duration: nil, forcedKey: nil, forcedBPM: nil, autoplay: false)
         case "video":
+            store.showInspector = false
             store.selection = .videoSFX
             let args = CommandLine.arguments
             let vidPath = args.firstIndex(of: "--demo-video").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "/tmp/fcxp_demo.mp4"
@@ -88,14 +90,33 @@ enum Snapshot {
                         store.applyArrangement(arr)
                         store.lastVideoArrangement = arr
                         if let firstItem = arr.lanes.first?.itemID { store.selectedItemID = firstItem }
-                        AudioManager.shared.seekVideo(to: min(4.2, va.duration * 0.45))
+                        AudioManager.shared.seekVideo(to: min(5.2, va.duration * 0.45))
                     }
                 }
             }
         case "stack":
-            let picks = ["Cloud Light", "Cello 1", "Piano Pattern", "War Drums", "Sharp Ascent", "Boom & Brass"]
-            store.stack = picks.compactMap { name in store.items.first { $0.name == name } }
-                .enumerated().map { i, it in StackLane(itemID: it.id, offset: Double(i) * 3) }
+            let named = ["Cloud Light", "Cello 1", "Piano Pattern", "War Drums", "Sharp Ascent", "Boom & Brass"]
+                .compactMap { name in store.items.first { $0.name == name } }
+            let chosen: [SoundItem]
+            if named.count >= 4 {
+                chosen = named
+            } else {
+                var byCat: [String] = []
+                var varied: [SoundItem] = []
+                for it in store.items where varied.count < 6 {
+                    if !byCat.contains(it.category) {
+                        byCat.append(it.category)
+                        varied.append(it)
+                    }
+                }
+                for it in store.items where varied.count < 6 && !varied.contains(it) {
+                    varied.append(it)
+                }
+                chosen = varied
+            }
+            store.stack = chosen.enumerated().map { i, it in
+                StackLane(itemID: it.id, offset: Double(i) * 2.4, volume: 0.82, fadeIn: i == 0 ? 1.2 : 0.2, fadeOut: 1.5)
+            }
             store.selection = .stack
             store.selectedItemID = store.stack.first?.itemID
         case "category":
@@ -103,7 +124,9 @@ enum Snapshot {
             store.selectedItemID = store.filteredItems.first?.id
         default:
             store.selection = .all
-            store.selectedItemID = store.items.first(where: { $0.name == "Cello 1" })?.id
+            store.selectedItemID = (store.items.first(where: { $0.name == "Cello 1" })
+                ?? store.items.first(where: { $0.hasKeys })
+                ?? store.items.first)?.id
         }
     }
 

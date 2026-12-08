@@ -236,11 +236,18 @@ struct VideoStudioView: View {
         VStack(spacing: 8) {
             ZStack {
                 VideoPlayerSurface(player: audio.videoPlayer)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                    )
+                if LibraryStore.suspendPersistence,
+                   let va = store.videoAnalysis,
+                   let nearest = va.filmstrip.min(by: { abs($0.time - activeTime) < abs($1.time - activeTime) }) {
+                    Image(nsImage: nearest.image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.black)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
 
                 // HUD Overlays
                 VStack {

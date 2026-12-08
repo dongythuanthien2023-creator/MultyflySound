@@ -4,7 +4,17 @@
 
 - `FILM SCORE SOUND PACK pt 1` & `FILM SCORE SOUND PACK pt 2`
 - `Multiply Sound - Film Score Collection Vol 3`
-- `Multiply Sound CHPTRS Film`
+- `Multiply Sound CHPTRS Film` (`Film Score Collection - Ambient`)
+
+![FCXP x Multiplysound](screenshots/overview.png)
+
+## 📥 Link Tải Ứng Dụng & Bộ Thư Viện Âm Thanh
+
+- **Tải ứng dụng `FCXP x Multiplysound.app` cho macOS 14+ (Releases):**
+  https://github.com/ntvmedia35/fcxp-x-multiplysound/releases/latest
+- **Tải trọn bộ Thư viện âm thanh (Dropbox):**
+  https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0
+  *(Sau khi tải về, mở app → chọn **Giải nén** hoặc trỏ tới thư mục vừa giải nén là dùng ngay).*
 
 ---
 
