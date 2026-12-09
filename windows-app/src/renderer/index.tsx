@@ -321,6 +321,7 @@ const App: React.FC = () => {
   const [mixPreset, setMixPreset] = useState<MixPreset>('cinema');
   const [autoDuck, setAutoDuck] = useState<boolean>(true);
   const [editingMixLaneID, setEditingMixLaneID] = useState<string | null>(null);
+  const [showAdvancedMix, setShowAdvancedMix] = useState<boolean>(false);
 
   // AI Music Composer State
   const [prompt, setPrompt] = useState<string>(
@@ -1316,6 +1317,7 @@ const App: React.FC = () => {
               <input type="checkbox" checked={snapGrid} onChange={(e) => setSnapGrid(e.target.checked)} />
               Bắt nhịp ({stackBPM} BPM)
             </label>
+            <span className="toolbar-divider" />
             <select
               className="select-pill"
               style={{ fontSize: 11, padding: '3px 7px' }}
@@ -2810,10 +2812,96 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* AI Brain Selector */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Bộ não AI:</span>
+                {/* Row 1: Style & Duration / Key Lock (Primary Creative Controls) */}
+                <div className="composer-control-row">
+                  <div className="composer-control-group">
+                    <span className="composer-control-label">Phong cách:</span>
+                    <div className="seg-group">
+                      {(
+                        [
+                          ['auto', 'Tự động'],
+                          ['cinematic', 'Điện ảnh'],
+                          ['modern', 'Hiện đại'],
+                          ['emotional', 'Cảm xúc'],
+                          ['tension', 'Căng thẳng'],
+                          ['minimal', 'Tối giản'],
+                        ] as Array<[ComposeStyle, string]>
+                      ).map(([st, lbl]) => (
+                        <button
+                          key={st}
+                          className={`seg-btn ${composeStyle === st ? 'active' : ''}`}
+                          onClick={() => {
+                            setComposeStyle(st);
+                            setRecentUsedItemIds([]);
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="composer-control-group">
+                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      Thời lượng: <b style={{ color: 'var(--gold)' }}>{composeDuration}s</b>
+                      <input
+                        type="range"
+                        min={10}
+                        max={120}
+                        step={5}
+                        value={composeDuration}
+                        onChange={(e) => setComposeDuration(Number(e.target.value))}
+                        style={{ width: 92 }}
+                      />
+                    </label>
+
+                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={lockProjectKey} onChange={(e) => setLockProjectKey(e.target.checked)} />
+                      Khoá tông {keyShortName(projectKey)}
+                    </label>
+                  </div>
+                </div>
+
+                {/* Row 2: Sound Library Source & AI Engine */}
+                <div className="composer-control-row">
+                  <div className="composer-control-group">
+                    <span className="composer-control-label">Kho nhạc:</span>
+                    <div className="seg-group">
+                      <button
+                        className={`seg-btn ${composeSourceMode === 'allBlend' ? 'active' : ''}`}
+                        onClick={() => {
+                          setComposeSourceMode('allBlend');
+                          persist({ composeSourceMode: 'allBlend' });
+                        }}
+                      >
+                        Tất cả kho
+                      </button>
+                      <button
+                        className={`seg-btn ${composeSourceMode === 'addedOnly' ? 'active' : ''}`}
+                        onClick={() => {
+                          setComposeSourceMode('addedOnly');
+                          persist({ composeSourceMode: 'addedOnly' });
+                        }}
+                      >
+                        Kho thêm vào
+                      </button>
+                      <button
+                        className={`seg-btn ${composeSourceMode === 'customPacks' ? 'active' : ''}`}
+                        onClick={() => {
+                          setComposeSourceMode('customPacks');
+                          persist({ composeSourceMode: 'customPacks' });
+                        }}
+                      >
+                        Chọn từng kho…
+                      </button>
+                    </div>
+                    <span className="tag-pill">
+                      {composePool.reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0).toLocaleString('vi-VN')} âm thanh
+                    </span>
+                  </div>
+
+                  <div className="composer-control-group">
+                    <span className="composer-control-label">Bộ não AI:</span>
                     <div className="seg-group">
                       <button className={`seg-btn ${aiEngine === 'auto' ? 'active' : ''}`} onClick={() => { setAiEngine('auto'); persist({ aiEngine: 'auto' }); }}>
                         Tự động
@@ -2831,26 +2919,6 @@ const App: React.FC = () => {
                         Offline
                       </button>
                     </div>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                      Thời lượng: <b style={{ color: 'var(--gold)' }}>{composeDuration}s</b>
-                      <input
-                        type="range"
-                        min={10}
-                        max={120}
-                        step={5}
-                        value={composeDuration}
-                        onChange={(e) => setComposeDuration(Number(e.target.value))}
-                        style={{ width: 95 }}
-                      />
-                    </label>
-
-                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                      <input type="checkbox" checked={lockProjectKey} onChange={(e) => setLockProjectKey(e.target.checked)} />
-                      Khoá tông {keyShortName(projectKey)}
-                    </label>
                   </div>
                 </div>
 
@@ -2883,79 +2951,29 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* Creative Style & Reverb Bus Row */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Phong cách phối:</span>
-                    <div className="seg-group">
-                      {(
-                        [
-                          ['auto', 'Tự động'],
-                          ['cinematic', 'Điện ảnh'],
-                          ['modern', 'Hiện đại'],
-                          ['emotional', 'Cảm xúc'],
-                          ['tension', 'Căng thẳng'],
-                          ['minimal', 'Tối giản'],
-                        ] as Array<[ComposeStyle, string]>
-                      ).map(([st, lbl]) => (
-                        <button
-                          key={st}
-                          className={`seg-btn ${composeStyle === st ? 'active' : ''}`}
-                          onClick={() => {
-                            setComposeStyle(st);
-                            setRecentUsedItemIds([]);
-                          }}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
+                {composeSourceMode === 'customPacks' && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingTop: 2 }}>
+                    {allPackNames.map((pk) => {
+                      const enabled = !composeDisabledPacks.includes(pk);
+                      return (
+                        <label key={pk} className="rel-chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={() => {
+                              const next = enabled
+                                ? [...composeDisabledPacks, pk]
+                                : composeDisabledPacks.filter((x) => x !== pk);
+                              setComposeDisabledPacks(next);
+                              persist({ composeDisabledPacks: next });
+                            }}
+                          />
+                          {packDisplayName(pk)}
+                        </label>
+                      );
+                    })}
                   </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <select
-                      className="select-pill"
-                      value={chordProgressionId}
-                      title="Chọn vòng hợp âm chính thống (áp dụng tự động trên kho 12 tông)"
-                      onChange={(e) => setChordProgressionId(e.target.value)}
-                    >
-                      <option value="auto">🎹 Vòng hợp âm: Tự động</option>
-                      {CHORD_PROGRESSIONS.map((cp) => (
-                        <option key={cp.id} value={cp.id}>
-                          🎹 {cp.viName}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      className="select-pill"
-                      value={mixPreset}
-                      onChange={(e) => {
-                        const mp = e.target.value as MixPreset;
-                        setMixPreset(mp);
-                        audioEngine.mixPreset = mp;
-                      }}
-                    >
-                      <option value="cinema">Mix: Điện ảnh (Mượt)</option>
-                      <option value="clean">Mix: Trong trẻo</option>
-                      <option value="punchy">Mix: Mạnh mẽ (Trailer)</option>
-                      <option value="raw">Mix: Mộc (Tắt Auto-EQ)</option>
-                    </select>
-                    <select
-                      className="select-pill"
-                      value={reverbPreset}
-                      onChange={(e) => {
-                        const rv = e.target.value as ReverbPreset;
-                        setReverbPreset(rv);
-                        audioEngine.reverbPreset = rv;
-                      }}
-                    >
-                      <option value="none">Reverb: Tắt</option>
-                      <option value="room">Không gian: Room (Gọn)</option>
-                      <option value="hall">Không gian: Hall (Điện ảnh)</option>
-                      <option value="cavern">Không gian: Cavern (Sâu/Trailer)</option>
-                    </select>
-                  </div>
-                </div>
+                )}
 
                 {/* Reference-Guided Musical Structure Toggle (when a Reference Track is loaded) */}
                 {refAnalysis && (
@@ -3004,72 +3022,91 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* Multi-Library Source Mode */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Kho nhạc khi soạn:</span>
-                    <div className="seg-group">
-                      <button
-                        className={`seg-btn ${composeSourceMode === 'allBlend' ? 'active' : ''}`}
-                        onClick={() => {
-                          setComposeSourceMode('allBlend');
-                          persist({ composeSourceMode: 'allBlend' });
-                        }}
+                {/* Collapsible Advanced Harmony / Mix / Reverb Drawer */}
+                {showAdvancedMix && (
+                  <div className="composer-advanced-drawer">
+                    <label className="composer-advanced-field">
+                      <span>🎹 Vòng hợp âm (12 tông)</span>
+                      <select
+                        className="select-pill"
+                        value={chordProgressionId}
+                        onChange={(e) => setChordProgressionId(e.target.value)}
                       >
-                        Kết hợp tất cả kho
-                      </button>
-                      <button
-                        className={`seg-btn ${composeSourceMode === 'addedOnly' ? 'active' : ''}`}
-                        onClick={() => {
-                          setComposeSourceMode('addedOnly');
-                          persist({ composeSourceMode: 'addedOnly' });
-                        }}
-                      >
-                        Chỉ kho thêm vào
-                      </button>
-                      <button
-                        className={`seg-btn ${composeSourceMode === 'customPacks' ? 'active' : ''}`}
-                        onClick={() => {
-                          setComposeSourceMode('customPacks');
-                          persist({ composeSourceMode: 'customPacks' });
-                        }}
-                      >
-                        Chọn từng kho…
-                      </button>
-                    </div>
-                    <span className="tag-pill">
-                      {composePool.reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0).toLocaleString('vi-VN')} SFX 12 tone sẵn sàng
-                    </span>
-                  </div>
+                        <option value="auto">Tự động theo phong cách</option>
+                        {CHORD_PROGRESSIONS.map((cp) => (
+                          <option key={cp.id} value={cp.id}>
+                            {cp.viName}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                  <button className="btn btn-gold" style={{ padding: '8px 20px', fontSize: 13.5 }} disabled={isComposing} onClick={() => void handleRunMusicComposer(false)}>
-                    {isComposing ? '⏳ AI đang phối & Auto-Mix…' : '✨ Soạn nhạc ngay'}
-                  </button>
-                </div>
+                    <label className="composer-advanced-field">
+                      <span>🎚 Chế độ âm thanh (Mix)</span>
+                      <select
+                        className="select-pill"
+                        value={mixPreset}
+                        onChange={(e) => {
+                          const mp = e.target.value as MixPreset;
+                          setMixPreset(mp);
+                          audioEngine.mixPreset = mp;
+                        }}
+                      >
+                        <option value="cinema">Điện ảnh (Mượt & ấm)</option>
+                        <option value="clean">Trong trẻo (Gọn gàng)</option>
+                        <option value="punchy">Mạnh mẽ (Trailer)</option>
+                        <option value="raw">Mộc (Tắt Auto-EQ)</option>
+                      </select>
+                    </label>
 
-                {composeSourceMode === 'customPacks' && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingTop: 4 }}>
-                    {allPackNames.map((pk) => {
-                      const enabled = !composeDisabledPacks.includes(pk);
-                      return (
-                        <label key={pk} className="rel-chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                          <input
-                            type="checkbox"
-                            checked={enabled}
-                            onChange={() => {
-                              const next = enabled
-                                ? [...composeDisabledPacks, pk]
-                                : composeDisabledPacks.filter((x) => x !== pk);
-                              setComposeDisabledPacks(next);
-                              persist({ composeDisabledPacks: next });
-                            }}
-                          />
-                          {packDisplayName(pk)}
-                        </label>
-                      );
-                    })}
+                    <label className="composer-advanced-field">
+                      <span>🏛 Không gian vang (Reverb)</span>
+                      <select
+                        className="select-pill"
+                        value={reverbPreset}
+                        onChange={(e) => {
+                          const rv = e.target.value as ReverbPreset;
+                          setReverbPreset(rv);
+                          audioEngine.reverbPreset = rv;
+                        }}
+                      >
+                        <option value="none">Tắt độ vang</option>
+                        <option value="room">Room (Phòng gọn)</option>
+                        <option value="hall">Hall (Rạp điện ảnh)</option>
+                        <option value="cavern">Cavern (Sâu / Kịch tính)</option>
+                      </select>
+                    </label>
                   </div>
                 )}
+
+                {/* Footer Action Bar: Subtle Advanced Toggle on Left, Primary CTA on Right */}
+                <div className="composer-footer-bar">
+                  <button
+                    className="btn"
+                    style={{
+                      fontSize: 12,
+                      color: showAdvancedMix ? 'var(--gold-bright)' : 'var(--text-secondary)',
+                      borderColor: showAdvancedMix ? 'var(--gold-border)' : undefined,
+                    }}
+                    onClick={() => setShowAdvancedMix((v) => !v)}
+                  >
+                    🎛 Tuỳ chỉnh sâu {showAdvancedMix ? '▲' : '▼'}
+                    <span style={{ color: 'var(--text-muted)', marginLeft: 6, fontWeight: 400 }}>
+                      · {chordProgressionId === 'auto' ? 'Hợp âm tự động' : 'Hợp âm chọn tay'} ·{' '}
+                      {mixPreset === 'cinema' ? 'Điện ảnh' : mixPreset === 'clean' ? 'Trong trẻo' : mixPreset === 'punchy' ? 'Mạnh mẽ' : 'Mộc'} ·{' '}
+                      {reverbPreset === 'none' ? 'Không vang' : reverbPreset.toUpperCase()}
+                    </span>
+                  </button>
+
+                  <button
+                    className="btn btn-gold"
+                    style={{ padding: '9px 22px', fontSize: 13.5 }}
+                    disabled={isComposing}
+                    onClick={() => void handleRunMusicComposer(false)}
+                  >
+                    {isComposing ? '⏳ Đang phối & Auto-Mix…' : '✨ Soạn nhạc ngay'}
+                  </button>
+                </div>
               </div>
 
               {/* Composer Result Card */}
@@ -3160,54 +3197,48 @@ const App: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Per-Layer AI Reasoning + Lock & DSP Badges */}
+                  {/* Per-Layer AI Reasoning + Lock (DSP badges shown cleanly in tooltip or when Advanced mode is open) */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                     {composerResult.lanes.map((l) => {
                       const it = itemsById.get(l.itemID);
+                      const dspSummary = [
+                        l.playbackRate && Math.abs(l.playbackRate - 1) > 0.005 ? `${l.playbackRate.toFixed(2)}× BPM` : '',
+                        l.pan && Math.abs(l.pan) > 0.04 ? `Pan ${l.pan > 0 ? `R${Math.round(l.pan * 100)}` : `L${Math.round(-l.pan * 100)}`}` : '',
+                        l.hpfHz ? `HPF ${l.hpfHz}Hz` : '',
+                        l.reverbSend && l.reverbSend > 0.04 ? `Rev ${Math.round(l.reverbSend * 100)}%` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
                       return (
                         <div
                           key={l.id}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                            padding: '6px 10px',
-                            borderRadius: 7,
-                            background: l.locked ? 'rgba(237, 189, 107, 0.09)' : 'var(--bg-card)',
-                            border: l.locked ? '1px solid rgba(237, 189, 107, 0.35)' : '1px solid transparent',
-                            fontSize: 12,
-                          }}
+                          className={`composer-lane-row ${l.locked ? 'locked' : ''}`}
+                          title={dspSummary ? `Auto-Mix DSP: ${dspSummary}` : undefined}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
                             <button
                               className="mini-action"
                               style={{ width: 22, height: 22, fontSize: 11, color: l.locked ? 'var(--gold)' : undefined }}
-                              title={l.locked ? 'Bỏ khoá track này' : 'Khoá track này để giữ lại khi phối biến thể khác'}
+                              title={l.locked ? 'Bỏ khoá lớp này' : 'Khoá lớp này để giữ lại khi bấm Bản khác'}
                               onClick={() => toggleLaneLock(l.id)}
                             >
                               {l.locked ? '🔒' : '🔓'}
                             </button>
                             <span className="cat-dot" style={{ background: categoryColor(it?.category || '') }} />
-                            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--gold)', fontSize: 11 }}>
+                            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--gold)', fontSize: 11, flexShrink: 0 }}>
                               {formatTimePrecise(l.offset)}
                             </span>
-                            <b>{it?.name || l.itemID}</b>
+                            <b style={{ color: 'var(--text-primary)' }}>{it?.name || l.itemID}</b>
                             {it && <span className="tag-pill">{packDisplayName(it.pack)}</span>}
-                            {l.playbackRate && Math.abs(l.playbackRate - 1) > 0.005 && (
-                              <span className="tag-pill cyan">{l.playbackRate.toFixed(2)}× BPM</span>
-                            )}
-                            {l.pan && Math.abs(l.pan) > 0.04 ? (
-                              <span className="tag-pill">
-                                Pan {l.pan > 0 ? `R${Math.round(l.pan * 100)}` : `L${Math.round(-l.pan * 100)}`}
+                            {showAdvancedMix && dspSummary && (
+                              <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                                {dspSummary}
                               </span>
-                            ) : null}
-                            {l.hpfHz ? <span className="tag-pill">HPF {l.hpfHz}Hz</span> : null}
-                            {l.reverbSend && l.reverbSend > 0.04 ? (
-                              <span className="tag-pill">Rev {Math.round(l.reverbSend * 100)}%</span>
-                            ) : null}
+                            )}
                           </div>
-                          <span style={{ color: 'var(--text-secondary)', fontSize: 11.5, textAlign: 'right' }}>{l.note}</span>
+                          <span style={{ color: 'var(--text-secondary)', fontSize: 11.5, textAlign: 'right', flexShrink: 0 }}>
+                            {l.note}
+                          </span>
                         </div>
                       );
                     })}

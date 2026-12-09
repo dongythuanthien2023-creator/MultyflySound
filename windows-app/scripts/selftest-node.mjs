@@ -155,9 +155,10 @@ try {
 
   // Verify excludeItemIds creates genuine variety on regenerate
   const altPad = { ...mainItems[0], id: 'alt-pad-2', name: 'Warm Velvet Pad' };
-  const varietyPool = [...allItems, altPad];
+  const altPad3 = { ...mainItems[0], id: 'alt-pad-3', name: 'Soft Strings Pad' };
+  const varietyPool = [...allItems, altPad, altPad3];
   const firstEmo = composeOfflineMusic('Nhạc nhẹ nhàng 25 giây', varietyPool, { duration: 25, style: 'emotional' });
-  const usedIds = firstEmo.lanes.map((l) => l.itemID);
+  const usedIds = Array.from(new Set(firstEmo.lanes.map((l) => l.itemID)));
   const secondEmo = composeOfflineMusic('Nhạc nhẹ nhàng 25 giây', varietyPool, { duration: 25, style: 'emotional', excludeItemIds: usedIds });
   const firstSet = new Set(usedIds);
   if (!secondEmo.lanes.some((l) => !firstSet.has(l.itemID))) {

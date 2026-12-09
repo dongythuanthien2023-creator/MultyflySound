@@ -1323,21 +1323,29 @@ body,
 }
 
 .stack-toolbar {
-  padding: 5px 10px;
+  padding: 6px 10px;
   background: #18181d;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .stack-toolbar-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  white-space: nowrap;
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-strong);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 
 .timeline-split {
@@ -1663,19 +1671,103 @@ body,
 
 .sections-bar {
   display: flex;
-  gap: 4px;
-  height: 44px;
+  gap: 6px;
+  min-height: 48px;
   width: 100%;
 }
 .section-block {
-  border-radius: 7px;
-  padding: 5px 8px;
+  min-width: 0;
+  border-radius: 8px;
+  padding: 6px 10px;
   background: rgba(237, 189, 107, 0.14);
   border: 1px solid rgba(237, 189, 107, 0.32);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  gap: 2px;
   overflow: hidden;
+  line-height: 1.35;
+}
+
+.composer-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.composer-control-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.composer-control-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  min-width: 78px;
+}
+
+.composer-advanced-drawer {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.composer-advanced-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.composer-advanced-field > span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.composer-advanced-field > select {
+  width: 100%;
+}
+
+.composer-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.composer-lane-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid transparent;
+  font-size: 12px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.composer-lane-row:hover {
+  background: var(--bg-card-hover);
+}
+
+.composer-lane-row.locked {
+  background: rgba(237, 189, 107, 0.09);
+  border-color: rgba(237, 189, 107, 0.35);
 }
 
 /* ================= SETUP VIEW ================= */

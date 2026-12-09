@@ -666,8 +666,10 @@ export function composeOfflineMusic(
     const chordalPool = items.filter(
       (it) => harmonicTierOf(it) === 'chordal' && isKeyCompatible(it, key) && !used.has(it.id) && it.duration >= 2.5
     );
-    if (chordalPool.length > 0) {
-      const ranked = chordalPool
+    const freshChordal = chordalPool.filter((it) => !recentlyUsed.has(it.id));
+    const activeChordalPool = freshChordal.length > 0 ? freshChordal : chordalPool;
+    if (activeChordalPool.length > 0) {
+      const ranked = activeChordalPool
         .map((it) => {
           const stScore = styleKeywordScore(it, policy);
           const inBpmRange = it.bpm ? it.bpm >= policy.bpmRange[0] && it.bpm <= policy.bpmRange[1] : true;
@@ -809,7 +811,9 @@ export function composeOfflineMusic(
     }
     if (cands.length === 0) return null;
     const fresh = cands.filter((c) => !used.has(c.id));
-    const pool = fresh.length > 0 ? fresh : cands;
+    const basePool = fresh.length > 0 ? fresh : cands;
+    const nonRepeated = basePool.filter((c) => !recentlyUsed.has(c.id));
+    const pool = nonRepeated.length > 0 ? nonRepeated : basePool;
     const scored = pool
       .map((it) => {
         const stScore = styleKeywordScore(it, policy);
