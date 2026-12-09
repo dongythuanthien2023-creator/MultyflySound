@@ -17,30 +17,66 @@ function filePathToMediaUrl(fp: string): string {
 
 export { filePathToMediaUrl };
 
+interface PeakJob {
+  filePath: string;
+  buckets: number;
+  key: string;
+  signal?: AbortSignal;
+  resolve: (peaks: number[]) => void;
+}
+
 class BrowserAudioEngine {
   private ctx: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
   private peaksCache = new Map<string, number[]>();
+  private inFlightDecodes = new Map<string, Promise<AudioBuffer>>();
 
-  // Preview state
+  // Bounded low-priority queue for waveform peaks so 250 rows never flood IPC/AudioDecoder
+  private peakQueue: PeakJob[] = [];
+  private activePeakJobs = 0;
+  private readonly maxPeakConcurrency = 2;
+
+  // Preview state (strictly serialized via previewToken + active registries to prevent orphan overlapping playback)
+  private previewToken = 0;
+  private previewAudioEl: HTMLAudioElement | null = null;
+  private activePreviewEls = new Set<HTMLAudioElement>();
   private previewSource: AudioBufferSourceNode | null = null;
+  private activePreviewNodes = new Set<AudioBufferSourceNode>();
   private previewGain: GainNode | null = null;
   private previewStartedAt = 0;
   private previewOffset = 0;
+  private _previewVolume = 0.9;
   public previewPath: string | null = null;
   public previewDuration = 0;
   public isPreviewPlaying = false;
   public loopPreview = false;
-  public previewVolume = 0.9;
+
+  get previewVolume(): number {
+    return this._previewVolume;
+  }
+  set previewVolume(v: number) {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0.9));
+    this._previewVolume = clamped;
+    if (this.previewAudioEl) {
+      this.previewAudioEl.volume = clamped;
+    }
+    if (this.previewGain) {
+      this.previewGain.gain.value = clamped;
+    }
+  }
 
   // Reference track state
+  private refToken = 0;
   private refAudio: HTMLAudioElement | null = null;
+  private activeRefEls = new Set<HTMLAudioElement>();
   public refPath: string | null = null;
   public isRefPlaying = false;
   public refVolume = 0.6;
 
   // Stack state
+  private stackToken = 0;
   private stackSources: AudioBufferSourceNode[] = [];
+  private activeStackNodes = new Set<AudioBufferSourceNode>();
   private stackStartedAt = 0;
   private stackFrom = 0;
   private stackDuration = 0;
@@ -61,65 +97,181 @@ class BrowserAudioEngine {
     return this.ctx;
   }
 
+  private disposeAudioEl(el: HTMLAudioElement): void {
+    el.onloadedmetadata = null;
+    el.onended = null;
+    el.onerror = null;
+    try {
+      el.pause();
+    } catch {}
+    try {
+      el.removeAttribute('src');
+      el.load();
+    } catch {}
+  }
+
+  private disposeSourceNode(node: AudioBufferSourceNode): void {
+    node.onended = null;
+    try {
+      node.stop();
+    } catch {}
+    try {
+      node.disconnect();
+    } catch {}
+  }
+
+  evictPaths(filePaths: string[]): void {
+    const set = new Set(filePaths);
+    for (const fp of filePaths) {
+      this.bufferCache.delete(fp);
+      this.inFlightDecodes.delete(fp);
+    }
+    for (const key of Array.from(this.peaksCache.keys())) {
+      const fp = key.split('|')[0];
+      if (set.has(fp)) this.peaksCache.delete(key);
+    }
+    if (this.previewPath && set.has(this.previewPath)) {
+      this.stopPreview();
+    }
+    if (this.refPath && set.has(this.refPath)) {
+      this.clearReference();
+    }
+  }
+
   async decodeFile(filePath: string): Promise<AudioBuffer> {
     if (this.bufferCache.has(filePath)) {
       return this.bufferCache.get(filePath)!;
     }
-    const bytes = await window.fcxpAPI.readFileBuffer(filePath);
-    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    const ctx = this.getContext();
-    const audioBuf = await ctx.decodeAudioData(ab.slice(0));
-    if (this.bufferCache.size > 32) {
-      const firstKey = this.bufferCache.keys().next().value;
-      if (firstKey) this.bufferCache.delete(firstKey);
+    const existing = this.inFlightDecodes.get(filePath);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      const bytes = await window.fcxpAPI.readFileBuffer(filePath);
+      const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      const ctx = this.getContext();
+      const audioBuf = await ctx.decodeAudioData(ab.slice(0));
+      if (this.bufferCache.size > 32) {
+        const firstKey = this.bufferCache.keys().next().value;
+        if (firstKey) this.bufferCache.delete(firstKey);
+      }
+      this.bufferCache.set(filePath, audioBuf);
+      return audioBuf;
+    })();
+
+    this.inFlightDecodes.set(filePath, promise);
+    try {
+      return await promise;
+    } finally {
+      this.inFlightDecodes.delete(filePath);
     }
-    this.bufferCache.set(filePath, audioBuf);
-    return audioBuf;
   }
 
-  async getPeaks(filePath: string, buckets = 140): Promise<number[]> {
-    const key = `${filePath}|${buckets}`;
-    if (this.peaksCache.has(key)) return this.peaksCache.get(key)!;
-    try {
-      const buf = await this.decodeFile(filePath);
-      const ch0 = buf.getChannelData(0);
-      const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
-      const out = new Array<number>(buckets).fill(0);
-      const step = Math.max(1, Math.floor(ch0.length / buckets));
-      let maxVal = 0.0001;
-      for (let b = 0; b < buckets; b++) {
-        const start = b * step;
-        const end = Math.min(ch0.length, start + step);
-        const stride = Math.max(1, Math.floor((end - start) / 64));
-        let pk = 0;
-        for (let i = start; i < end; i += stride) {
-          const v = ch1 ? 0.5 * (Math.abs(ch0[i]) + Math.abs(ch1[i])) : Math.abs(ch0[i]);
-          if (v > pk) pk = v;
-        }
-        out[b] = pk;
-        if (pk > maxVal) maxVal = pk;
+  private computePeaksFromBuffer(buf: AudioBuffer, buckets: number): number[] {
+    const ch0 = buf.getChannelData(0);
+    const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+    const out = new Array<number>(buckets).fill(0);
+    const step = Math.max(1, Math.floor(ch0.length / buckets));
+    let maxVal = 0.0001;
+    for (let b = 0; b < buckets; b++) {
+      const start = b * step;
+      const end = Math.min(ch0.length, start + step);
+      const stride = Math.max(1, Math.floor((end - start) / 64));
+      let pk = 0;
+      for (let i = start; i < end; i += stride) {
+        const v = ch1 ? 0.5 * (Math.abs(ch0[i]) + Math.abs(ch1[i])) : Math.abs(ch0[i]);
+        if (v > pk) pk = v;
       }
-      const norm = out.map((v) => v / maxVal);
+      out[b] = pk;
+      if (pk > maxVal) maxVal = pk;
+    }
+    return out.map((v) => v / maxVal);
+  }
+
+  private pumpPeakQueue(): void {
+    while (this.activePeakJobs < this.maxPeakConcurrency && this.peakQueue.length > 0) {
+      const job = this.peakQueue.shift()!;
+      if (job.signal?.aborted) {
+        job.resolve([]);
+        continue;
+      }
+      const cached = this.peaksCache.get(job.key);
+      if (cached) {
+        job.resolve(cached);
+        continue;
+      }
+      this.activePeakJobs++;
+      this.decodeFile(job.filePath)
+        .then((buf) => {
+          const norm = this.computePeaksFromBuffer(buf, job.buckets);
+          if (this.peaksCache.size > 2000) {
+            const firstKey = this.peaksCache.keys().next().value;
+            if (firstKey) this.peaksCache.delete(firstKey);
+          }
+          this.peaksCache.set(job.key, norm);
+          job.resolve(norm);
+        })
+        .catch(() => {
+          const flat = new Array<number>(job.buckets).fill(0.15);
+          this.peaksCache.set(job.key, flat);
+          job.resolve(flat);
+        })
+        .finally(() => {
+          this.activePeakJobs--;
+          this.pumpPeakQueue();
+        });
+    }
+  }
+
+  async getPeaks(filePath: string, buckets = 140, signal?: AbortSignal): Promise<number[]> {
+    const key = `${filePath}|${buckets}`;
+    const cached = this.peaksCache.get(key);
+    if (cached) return cached;
+    if (signal?.aborted) return [];
+
+    // Fast path if audio buffer is already decoded in memory
+    const memBuf = this.bufferCache.get(filePath);
+    if (memBuf) {
+      const norm = this.computePeaksFromBuffer(memBuf, buckets);
       this.peaksCache.set(key, norm);
       return norm;
-    } catch {
-      const flat = new Array<number>(buckets).fill(0.15);
-      this.peaksCache.set(key, flat);
-      return flat;
     }
+
+    return new Promise<number[]>((resolve) => {
+      const job: PeakJob = { filePath, buckets, key, signal, resolve };
+      if (signal) {
+        signal.addEventListener(
+          'abort',
+          () => {
+            const idx = this.peakQueue.indexOf(job);
+            if (idx !== -1) this.peakQueue.splice(idx, 1);
+            resolve([]);
+          },
+          { once: true }
+        );
+      }
+      this.peakQueue.push(job);
+      this.pumpPeakQueue();
+    });
   }
 
-  async playPreview(filePath: string, fromFraction = 0): Promise<void> {
-    this.stopPreview(false);
+  private async playPreviewViaBuffer(filePath: string, fromFraction: number, token: number): Promise<void> {
     try {
       const buf = await this.decodeFile(filePath);
+      if (token !== this.previewToken) return;
+
       const ctx = this.getContext();
       const src = ctx.createBufferSource();
       src.buffer = buf;
       const gain = ctx.createGain();
-      gain.gain.value = this.previewVolume;
+      gain.gain.value = this._previewVolume;
       src.connect(gain);
       gain.connect(ctx.destination);
+
+      // Re-check token right before starting
+      if (token !== this.previewToken) {
+        this.disposeSourceNode(src);
+        return;
+      }
 
       const startSec = Math.max(0, Math.min(0.995, fromFraction)) * buf.duration;
       this.previewPath = filePath;
@@ -128,15 +280,17 @@ class BrowserAudioEngine {
       this.previewStartedAt = ctx.currentTime;
       this.previewSource = src;
       this.previewGain = gain;
+      this.activePreviewNodes.add(src);
       this.isPreviewPlaying = true;
 
       src.onended = () => {
-        if (this.previewSource === src) {
+        this.activePreviewNodes.delete(src);
+        if (token === this.previewToken && this.previewSource === src) {
+          this.previewSource = null;
           if (this.loopPreview && this.previewPath) {
-            this.playPreview(this.previewPath, 0);
+            void this.playPreview(this.previewPath, 0);
           } else {
             this.isPreviewPlaying = false;
-            this.previewSource = null;
             this.onStateChange?.();
           }
         }
@@ -145,19 +299,141 @@ class BrowserAudioEngine {
       src.start(0, startSec);
       this.onStateChange?.();
     } catch {
-      this.isPreviewPlaying = false;
-      this.onStateChange?.();
+      if (token === this.previewToken) {
+        this.isPreviewPlaying = false;
+        this.onStateChange?.();
+      }
+    }
+  }
+
+  async playPreview(filePath: string, fromFraction = 0): Promise<void> {
+    // Immediately invalidate any in-flight preview & silence every active preview element/node
+    this.stopPreview(false);
+    const token = ++this.previewToken;
+
+    this.previewPath = filePath;
+    this.previewDuration = 0;
+    this.previewOffset = 0;
+    this.isPreviewPlaying = true;
+    this.onStateChange?.();
+
+    // If already decoded in memory, use zero-latency AudioBufferSourceNode
+    if (this.bufferCache.has(filePath)) {
+      await this.playPreviewViaBuffer(filePath, fromFraction, token);
+      return;
+    }
+
+    // Stream directly over fcxp:// via HTMLAudioElement so playback starts immediately without
+    // blocking behind full-file IPC reads or waveform decoding queues.
+    const audio = new Audio();
+    audio.preload = 'auto';
+    audio.volume = this._previewVolume;
+    audio.src = filePathToMediaUrl(filePath);
+    this.previewAudioEl = audio;
+    this.activePreviewEls.add(audio);
+
+    const startPlayback = () => {
+      if (token !== this.previewToken) {
+        this.activePreviewEls.delete(audio);
+        this.disposeAudioEl(audio);
+        return;
+      }
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        this.previewDuration = audio.duration;
+        if (fromFraction > 0) {
+          audio.currentTime = Math.max(0, Math.min(0.995, fromFraction)) * audio.duration;
+        }
+      }
+      audio
+        .play()
+        .then(() => {
+          if (token !== this.previewToken) {
+            this.activePreviewEls.delete(audio);
+            this.disposeAudioEl(audio);
+            return;
+          }
+          this.isPreviewPlaying = true;
+          this.onStateChange?.();
+        })
+        .catch(() => {
+          if (token !== this.previewToken) {
+            this.activePreviewEls.delete(audio);
+            this.disposeAudioEl(audio);
+            return;
+          }
+          // Fallback to WebAudio decode if <audio> playback was rejected/unsupported
+          this.activePreviewEls.delete(audio);
+          this.disposeAudioEl(audio);
+          if (this.previewAudioEl === audio) this.previewAudioEl = null;
+          void this.playPreviewViaBuffer(filePath, fromFraction, token);
+        });
+    };
+
+    audio.onended = () => {
+      if (token !== this.previewToken) {
+        this.activePreviewEls.delete(audio);
+        this.disposeAudioEl(audio);
+        return;
+      }
+      if (this.loopPreview && this.previewPath) {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
+      } else {
+        this.activePreviewEls.delete(audio);
+        this.disposeAudioEl(audio);
+        if (this.previewAudioEl === audio) this.previewAudioEl = null;
+        this.isPreviewPlaying = false;
+        this.onStateChange?.();
+      }
+    };
+
+    audio.onerror = () => {
+      this.activePreviewEls.delete(audio);
+      this.disposeAudioEl(audio);
+      if (this.previewAudioEl === audio) this.previewAudioEl = null;
+      if (token === this.previewToken) {
+        void this.playPreviewViaBuffer(filePath, fromFraction, token);
+      }
+    };
+
+    if (fromFraction > 0) {
+      audio.onloadedmetadata = () => {
+        audio.onloadedmetadata = null;
+        startPlayback();
+      };
+    } else {
+      audio.onloadedmetadata = () => {
+        if (token === this.previewToken && Number.isFinite(audio.duration) && audio.duration > 0) {
+          this.previewDuration = audio.duration;
+        }
+      };
+      startPlayback();
     }
   }
 
   stopPreview(notify = true): void {
+    // Increment token FIRST so any pending async playPreview/decodeFile/play() aborts immediately
+    this.previewToken += 1;
+
+    if (this.previewAudioEl) {
+      this.activePreviewEls.add(this.previewAudioEl);
+      this.previewAudioEl = null;
+    }
+    for (const el of this.activePreviewEls) {
+      this.disposeAudioEl(el);
+    }
+    this.activePreviewEls.clear();
+
     if (this.previewSource) {
-      this.previewSource.onended = null;
-      try {
-        this.previewSource.stop();
-      } catch {}
+      this.activePreviewNodes.add(this.previewSource);
       this.previewSource = null;
     }
+    for (const node of this.activePreviewNodes) {
+      this.disposeSourceNode(node);
+    }
+    this.activePreviewNodes.clear();
+    this.previewGain = null;
+
     this.isPreviewPlaying = false;
     if (notify) this.onStateChange?.();
   }
@@ -166,31 +442,48 @@ class BrowserAudioEngine {
     if (this.isPreviewPlaying && this.previewPath === filePath) {
       this.stopPreview();
     } else {
-      this.playPreview(filePath, 0);
+      void this.playPreview(filePath, 0);
     }
   }
 
   getPreviewProgress(): number {
-    if (!this.isPreviewPlaying || !this.ctx || this.previewDuration <= 0) return 0;
+    if (!this.isPreviewPlaying) return 0;
+    if (this.previewAudioEl) {
+      const dur = this.previewAudioEl.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        return Math.max(0, Math.min(1, this.previewAudioEl.currentTime / dur));
+      }
+      return 0;
+    }
+    if (!this.ctx || this.previewDuration <= 0) return 0;
     const elapsed = this.previewOffset + (this.ctx.currentTime - this.previewStartedAt);
     return Math.max(0, Math.min(1, elapsed / this.previewDuration));
   }
 
   // Reference track
   async loadAndAnalyzeReference(filePath: string): Promise<ReferenceAnalysis> {
-    if (this.refAudio) {
-      this.refAudio.pause();
-      this.refAudio = null;
-    }
+    this.clearReference();
+    const token = ++this.refToken;
+
     const audio = new Audio(filePathToMediaUrl(filePath));
     audio.loop = true;
     audio.volume = this.refVolume;
     this.refAudio = audio;
+    this.activeRefEls.add(audio);
     this.refPath = filePath;
-    audio.play().then(() => {
-      this.isRefPlaying = true;
-      this.onStateChange?.();
-    }).catch(() => {});
+
+    audio
+      .play()
+      .then(() => {
+        if (token !== this.refToken) {
+          this.activeRefEls.delete(audio);
+          this.disposeAudioEl(audio);
+          return;
+        }
+        this.isRefPlaying = true;
+        this.onStateChange?.();
+      })
+      .catch(() => {});
 
     const buf = await this.decodeFile(filePath);
     const sr = buf.sampleRate;
@@ -224,10 +517,15 @@ class BrowserAudioEngine {
   }
 
   clearReference(): void {
+    this.refToken += 1;
     if (this.refAudio) {
-      this.refAudio.pause();
+      this.activeRefEls.add(this.refAudio);
       this.refAudio = null;
     }
+    for (const el of this.activeRefEls) {
+      this.disposeAudioEl(el);
+    }
+    this.activeRefEls.clear();
     this.refPath = null;
     this.isRefPlaying = false;
     this.onStateChange?.();
@@ -239,6 +537,7 @@ class BrowserAudioEngine {
     this.stopStack(false);
     if (lanes.length === 0 && minDuration <= 0) return;
 
+    const token = ++this.stackToken;
     const ctx = this.getContext();
     const buffers = await Promise.all(
       lanes.map(async (l) => {
@@ -250,11 +549,15 @@ class BrowserAudioEngine {
       })
     );
 
+    // Abort cleanly if stopStack / stopAll / another playStack happened while decoding
+    if (token !== this.stackToken) return;
+
     const startAt = ctx.currentTime + 0.05;
     let maxEnd = minDuration;
 
     for (const entry of buffers) {
       if (!entry) continue;
+      if (token !== this.stackToken) break;
       const { lane, buf } = entry;
       const playLen = lane.length && lane.length > 0 ? Math.min(lane.length, buf.duration) : buf.duration;
       const laneEnd = lane.offset + playLen;
@@ -297,7 +600,16 @@ class BrowserAudioEngine {
         gain.connect(ctx.destination);
         src.start(startAt, into, rem);
       }
+      src.onended = () => {
+        this.activeStackNodes.delete(src);
+      };
+      this.activeStackNodes.add(src);
       this.stackSources.push(src);
+    }
+
+    if (token !== this.stackToken) {
+      this.stopStack(false);
+      return;
     }
 
     this.lastLanes = lanes;
@@ -314,7 +626,7 @@ class BrowserAudioEngine {
     const t = this.stackFrom + Math.max(0, this.ctx.currentTime - this.stackStartedAt);
     if (t >= this.stackDuration + 0.05) {
       if (this.loopStack) {
-        this.playStack(this.lastLanes, 0, this.lastMinDur);
+        void this.playStack(this.lastLanes, 0, this.lastMinDur);
         return 0;
       } else {
         this.stopStack();
@@ -325,11 +637,14 @@ class BrowserAudioEngine {
   }
 
   stopStack(notify = true): void {
+    this.stackToken += 1;
     for (const s of this.stackSources) {
-      try {
-        s.stop();
-      } catch {}
+      this.activeStackNodes.add(s);
     }
+    for (const s of this.activeStackNodes) {
+      this.disposeSourceNode(s);
+    }
+    this.activeStackNodes.clear();
     this.stackSources = [];
     this.isStackPlaying = false;
     if (notify) this.onStateChange?.();

@@ -669,7 +669,7 @@ body,
 
 .sound-row {
   display: grid;
-  grid-template-columns: 34px minmax(170px, 1.3fr) auto minmax(140px, 1.1fr) 44px 58px;
+  grid-template-columns: 34px minmax(170px, 1.3fr) auto minmax(130px, 1.1fr) 44px 86px;
   align-items: center;
   gap: 10px;
   padding: 7px 10px;
@@ -787,6 +787,61 @@ body,
 }
 .mini-action.fav {
   color: var(--gold);
+}
+.mini-action.danger:hover {
+  background: rgba(255, 92, 92, 0.16);
+  color: #ff7b7b;
+}
+
+.nav-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.nav-header-btn.danger:hover {
+  color: #ff7b7b;
+}
+.nav-cat-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.nav-cat-row .nav-item {
+  flex: 1;
+  min-width: 0;
+}
+.nav-cat-del {
+  opacity: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.nav-cat-row:hover .nav-cat-del {
+  opacity: 1;
+}
+.nav-cat-del:hover {
+  background: rgba(255, 92, 92, 0.16);
+  color: #ff7b7b;
+}
+.btn-danger {
+  background: rgba(235, 77, 75, 0.18);
+  border: 1px solid rgba(255, 107, 107, 0.45);
+  color: #ff9c9c;
+}
+.btn-danger:hover {
+  background: rgba(235, 77, 75, 0.32);
+  color: #fff;
 }
 
 /* ================= REFERENCE DOCK ================= */

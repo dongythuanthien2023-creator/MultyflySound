@@ -15,12 +15,15 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawn } from 'child_process';
 import { pathToFileURL } from 'url';
+import { Worker } from 'worker_threads';
 import AdmZip from 'adm-zip';
 import { scanLibrary, scanPersonalFolder } from '../core/scanner';
 import { analyzeMonoSamples } from '../core/keyDetector';
 import { composeOfflineMusic, composeOfflineVideoSFX, normalizeDeepSeekKey, normalizeOpenAIKey } from '../core/composer';
 import { buildFCPXML } from '../core/fcpxml';
-import { ReleaseManifest, RemoteConfig, VideoAnalysis } from '../core/models';
+import { ReleaseManifest, RemoteConfig, RemoteSFXRule, SoundItem, VideoAnalysis } from '../core/models';
+
+const DEFAULT_GITHUB_REPO = 'dongythuanthien2023-creator/MultyflySound';
 
 const DROPBOX_LIBRARY_URL =
   'https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0';
@@ -78,6 +81,165 @@ function getRemoteConfigCachePath(): string {
   return path.join(getUserDataDir(), 'remote_config_cache.json');
 }
 
+function getLibraryCachePath(): string {
+  return path.join(getUserDataDir(), 'library_index_cache.json');
+}
+
+interface LibraryCacheFile {
+  schemaVersion: number;
+  rootPath: string;
+  personalRoots: string[];
+  mainExists: boolean;
+  items: SoundItem[];
+  savedAt: number;
+}
+
+function normalizeRootList(list: string[]): string[] {
+  return (list || []).map((p) => path.resolve(p).toLowerCase()).sort();
+}
+
+function loadLibraryCache(rootPath: string, personalRoots: string[]): { hit: boolean; mainExists: boolean; items: SoundItem[] } {
+  if (isSnapshot || isSelfTest) return { hit: false, mainExists: false, items: [] };
+  try {
+    const p = getLibraryCachePath();
+    if (!fs.existsSync(p)) return { hit: false, mainExists: false, items: [] };
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as LibraryCacheFile;
+    if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.items)) {
+      return { hit: false, mainExists: false, items: [] };
+    }
+    const sameRoot = (parsed.rootPath ? path.resolve(parsed.rootPath).toLowerCase() : '') === (rootPath ? path.resolve(rootPath).toLowerCase() : '');
+    const a = normalizeRootList(parsed.personalRoots || []);
+    const b = normalizeRootList(personalRoots || []);
+    const samePersonal = a.length === b.length && a.every((v, i) => v === b[i]);
+    if (!sameRoot || !samePersonal) {
+      return { hit: false, mainExists: false, items: [] };
+    }
+    return { hit: true, mainExists: !!parsed.mainExists, items: parsed.items };
+  } catch {
+    return { hit: false, mainExists: false, items: [] };
+  }
+}
+
+async function saveLibraryCache(rootPath: string, personalRoots: string[], mainExists: boolean, items: SoundItem[]): Promise<void> {
+  if (isSnapshot || isSelfTest) return;
+  try {
+    const payload: LibraryCacheFile = {
+      schemaVersion: 1,
+      rootPath,
+      personalRoots,
+      mainExists,
+      items,
+      savedAt: Date.now(),
+    };
+    await fs.promises.writeFile(getLibraryCachePath(), JSON.stringify(payload), 'utf8');
+  } catch {}
+}
+
+async function pruneLibraryCachePaths(trashedPaths: string[]): Promise<void> {
+  if (isSnapshot || isSelfTest || trashedPaths.length === 0) return;
+  try {
+    const p = getLibraryCachePath();
+    if (!fs.existsSync(p)) return;
+    const parsed = JSON.parse(await fs.promises.readFile(p, 'utf8')) as LibraryCacheFile;
+    if (!Array.isArray(parsed.items)) return;
+    const removed = new Set(trashedPaths.map((fp) => path.resolve(fp).toLowerCase()));
+    const nextItems: SoundItem[] = [];
+    for (const it of parsed.items) {
+      const nextVariants: Record<number, string> = {};
+      for (const [k, fp] of Object.entries(it.variants || {})) {
+        if (!removed.has(path.resolve(fp).toLowerCase())) {
+          nextVariants[Number(k)] = fp;
+        }
+      }
+      const nextSingle = it.singlePath && !removed.has(path.resolve(it.singlePath).toLowerCase()) ? it.singlePath : undefined;
+      if (Object.keys(nextVariants).length > 0 || nextSingle) {
+        nextItems.push({ ...it, variants: nextVariants, singlePath: nextSingle });
+      }
+    }
+    parsed.items = nextItems;
+    parsed.savedAt = Date.now();
+    await fs.promises.writeFile(p, JSON.stringify(parsed), 'utf8');
+  } catch {}
+}
+
+let activeScanWorker: Worker | null = null;
+let scanGeneration = 0;
+
+function runScanInWorker(
+  rootPath: string,
+  personalRoots: string[],
+  extraRules?: RemoteSFXRule[]
+): Promise<{ mainExists: boolean; items: SoundItem[]; superseded?: boolean }> {
+  const myGen = ++scanGeneration;
+  if (activeScanWorker) {
+    try {
+      activeScanWorker.terminate().catch(() => {});
+    } catch {}
+    activeScanWorker = null;
+  }
+
+  const workerFile = path.join(__dirname, 'scanWorker.js');
+  if (!fs.existsSync(workerFile)) {
+    const mainOk = !!rootPath && fs.existsSync(rootPath);
+    const scanned = mainOk ? scanLibrary(rootPath) : [];
+    for (const p of personalRoots || []) {
+      if (p && fs.existsSync(p)) {
+        scanned.push(...scanPersonalFolder(p, extraRules));
+      }
+    }
+    return Promise.resolve({ mainExists: mainOk, items: scanned });
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const worker = new Worker(workerFile, {
+      workerData: { rootPath, personalRoots, extraRules },
+    });
+    activeScanWorker = worker;
+
+    const finish = (res: { mainExists: boolean; items: SoundItem[]; superseded?: boolean }) => {
+      if (settled) return;
+      settled = true;
+      if (activeScanWorker === worker) activeScanWorker = null;
+      resolve(res);
+    };
+
+    worker.on('message', (msg: { ok: boolean; result?: { mainExists: boolean; items: SoundItem[] }; error?: string }) => {
+      if (myGen !== scanGeneration) {
+        finish({ mainExists: false, items: [], superseded: true });
+        return;
+      }
+      if (msg?.ok && msg.result) {
+        finish(msg.result);
+      } else {
+        if (!settled) {
+          settled = true;
+          if (activeScanWorker === worker) activeScanWorker = null;
+          reject(new Error(msg?.error || 'Scan worker failed'));
+        }
+      }
+    });
+
+    worker.on('error', (err) => {
+      if (myGen !== scanGeneration) {
+        finish({ mainExists: false, items: [], superseded: true });
+        return;
+      }
+      if (!settled) {
+        settled = true;
+        if (activeScanWorker === worker) activeScanWorker = null;
+        reject(err);
+      }
+    });
+
+    worker.on('exit', () => {
+      if (!settled) {
+        finish({ mainExists: false, items: [], superseded: true });
+      }
+    });
+  });
+}
+
 function loadSettings(): Record<string, unknown> {
   try {
     const p = getSettingsPath();
@@ -91,6 +253,8 @@ function loadSettings(): Record<string, unknown> {
     rootPath: defaultRoot,
     personalRoots: [],
     hiddenPacks: [],
+    hiddenCategories: [],
+    hiddenItems: [],
     favorites: [],
     recents: [],
     projectKey: { root: 9, mode: 'minor' },
@@ -244,12 +408,16 @@ async function runCliSelfTest(): Promise<void> {
     writeTestWav(path.join(userDir, 'Suspense Tension Riser.wav'), 240, 3.0);
     writeTestWav(path.join(userDir, 'Dark Piano Loop Am 120bpm.wav'), 220, 6.0);
 
-    // 1. Test Multi-pack + Personal Scanner
+    // 1. Test Multi-pack + Personal Scanner (Direct + Worker Thread)
     const mainItems = scanLibrary(path.join(tmpRoot, 'MainLib'));
     const personalItems = scanPersonalFolder(userDir);
     if (mainItems.length !== 2) throw new Error(`Expected 2 main items, got ${mainItems.length}`);
     if (personalItems.length !== 3) throw new Error(`Expected 3 personal items, got ${personalItems.length}`);
-    console.log('✓ Scanner OK:', mainItems.length, 'multi-key +', personalItems.length, 'personal items');
+    const workerScan = await runScanInWorker(path.join(tmpRoot, 'MainLib'), [userDir]);
+    if (!workerScan.mainExists || workerScan.items.length !== 5) {
+      throw new Error(`Expected worker scan to find 5 items, got ${workerScan.items.length}`);
+    }
+    console.log('✓ Scanner + Worker Thread OK:', mainItems.length, 'multi-key +', personalItems.length, 'personal items');
 
     // 2. Test Temperley Chroma FFT Key Detector
     const sr = 11025;
@@ -454,7 +622,7 @@ ipcMain.handle('get-boot-data', () => {
   const updateCfg = readBundledJson('update_config.json', {
     version: app.getVersion() || '1.2.0',
     build: 12,
-    github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
+    github_repo: DEFAULT_GITHUB_REPO,
   });
   const remoteConfig = loadRemoteConfig();
   const mask = (s?: string) => {
@@ -465,7 +633,7 @@ ipcMain.handle('get-boot-data', () => {
   return {
     version: updateCfg.version || app.getVersion() || '1.2.0',
     build: updateCfg.build || 12,
-    githubRepo: updateCfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
+    githubRepo: updateCfg.github_repo || DEFAULT_GITHUB_REPO,
     dropboxLibraryUrl: DROPBOX_LIBRARY_URL,
     settings,
     remoteConfig,
@@ -490,16 +658,41 @@ ipcMain.handle('set-secret', (_e, provider: string, value: string) => {
 ipcMain.handle('read-clipboard', () => clipboard.readText());
 ipcMain.handle('write-clipboard', (_e, text: string) => clipboard.writeText(text));
 
-ipcMain.handle('scan-libraries', (_e, rootPath: string, personalRoots: string[]) => {
+ipcMain.handle('get-cached-library', (_e, rootPath: string, personalRoots: string[]) => {
+  return loadLibraryCache(rootPath, personalRoots);
+});
+
+ipcMain.handle('scan-libraries', async (_e, rootPath: string, personalRoots: string[]) => {
   const rc = loadRemoteConfig();
-  const mainOk = !!rootPath && fs.existsSync(rootPath);
-  const scanned = mainOk ? scanLibrary(rootPath) : [];
-  for (const p of personalRoots || []) {
-    if (p && fs.existsSync(p)) {
-      scanned.push(...scanPersonalFolder(p, rc.extra_sfx_rules));
+  const res = await runScanInWorker(rootPath, personalRoots, rc.extra_sfx_rules);
+  if (!res.superseded) {
+    void saveLibraryCache(rootPath, personalRoots, res.mainExists, res.items);
+  }
+  return res;
+});
+
+ipcMain.handle('trash-files', async (_e, filePaths: string[]) => {
+  const unique = Array.from(new Set((filePaths || []).filter(Boolean).map((fp) => path.resolve(fp))));
+  const trashed: string[] = [];
+  const failed: Array<{ path: string; error: string }> = [];
+
+  for (const fp of unique) {
+    try {
+      if (!fs.existsSync(fp)) {
+        trashed.push(fp);
+        continue;
+      }
+      await shell.trashItem(fp);
+      trashed.push(fp);
+    } catch (err) {
+      failed.push({ path: fp, error: (err as Error)?.message || String(err) });
     }
   }
-  return { mainExists: mainOk, items: scanned };
+
+  if (trashed.length > 0) {
+    await pruneLibraryCachePaths(trashed);
+  }
+  return { trashed, failed };
 });
 
 ipcMain.handle('read-file-buffer', async (_e, filePath: string) => {
@@ -741,8 +934,8 @@ ipcMain.on('start-native-drag', (event, filePath: string) => {
 // MARK: - Solution 1 & 3: OTA Auto-Updater & Hot Remote Config
 
 ipcMain.handle('sync-remote-config', async () => {
-  const cfg = readBundledJson('update_config.json', { github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound' });
-  const repo = cfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound';
+  const cfg = readBundledJson('update_config.json', { github_repo: DEFAULT_GITHUB_REPO });
+  const repo = cfg.github_repo || DEFAULT_GITHUB_REPO;
   const url = `https://raw.githubusercontent.com/${repo}/main/remote_config.json`;
   const resp = await net.fetch(url, { cache: 'no-store' });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -756,10 +949,10 @@ ipcMain.handle('sync-remote-config', async () => {
 ipcMain.handle('check-for-updates', async (): Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest }> => {
   const cfg = readBundledJson('update_config.json', {
     version: app.getVersion() || '1.2.0',
-    github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
+    github_repo: DEFAULT_GITHUB_REPO,
   });
   const currentVersion = cfg.version || app.getVersion() || '1.2.0';
-  const repo = cfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound';
+  const repo = cfg.github_repo || DEFAULT_GITHUB_REPO;
   const resp = await net.fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
     headers: {
       Accept: 'application/vnd.github+json',

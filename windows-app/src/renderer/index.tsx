@@ -71,7 +71,15 @@ declare global {
       setSecret: (provider: string, value: string) => Promise<{ hasKey: boolean; masked: string; clean: string }>;
       readClipboard: () => Promise<string>;
       writeClipboard: (text: string) => Promise<void>;
-      scanLibraries: (rootPath: string, personalRoots: string[]) => Promise<{ mainExists: boolean; items: SoundItem[] }>;
+      getCachedLibrary: (
+        rootPath: string,
+        personalRoots: string[]
+      ) => Promise<{ hit: boolean; mainExists: boolean; items: SoundItem[] }>;
+      scanLibraries: (
+        rootPath: string,
+        personalRoots: string[]
+      ) => Promise<{ mainExists: boolean; items: SoundItem[]; superseded?: boolean }>;
+      trashFiles: (filePaths: string[]) => Promise<{ trashed: string[]; failed: Array<{ path: string; error: string }> }>;
       readFileBuffer: (filePath: string) => Promise<Uint8Array>;
       chooseLibraryFolder: () => Promise<string | null>;
       choosePersonalFolders: () => Promise<string[]>;
@@ -135,21 +143,45 @@ const WaveformCanvas: React.FC<{
 }> = ({ filePath, synthetic, color, height = 28, progress = 0, onScrub }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [peaks, setPeaks] = useState<number[]>(synthetic || []);
+  const [isVisible, setIsVisible] = useState<boolean>(!!(synthetic && synthetic.length > 0));
 
   useEffect(() => {
-    let alive = true;
+    if (synthetic && synthetic.length > 0) {
+      setIsVisible(true);
+      return;
+    }
+    const el = canvasRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setIsVisible(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: '140px 0px' }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [filePath, synthetic]);
+
+  useEffect(() => {
     if (synthetic && synthetic.length > 0) {
       setPeaks(synthetic);
       return;
     }
-    if (!filePath) return;
-    audioEngine.getPeaks(filePath, 110).then((p) => {
-      if (alive) setPeaks(p);
+    if (!filePath || !isVisible) return;
+    const controller = new AbortController();
+    audioEngine.getPeaks(filePath, 110, controller.signal).then((p) => {
+      if (!controller.signal.aborted && p.length > 0) setPeaks(p);
     });
     return () => {
-      alive = false;
+      controller.abort();
     };
-  }, [filePath, synthetic]);
+  }, [filePath, synthetic, isVisible]);
 
   useEffect(() => {
     const c = canvasRef.current;
@@ -211,6 +243,15 @@ const App: React.FC = () => {
   const [rootPath, setRootPath] = useState<string>('');
   const [personalRoots, setPersonalRoots] = useState<string[]>([]);
   const [hiddenPacks, setHiddenPacks] = useState<string[]>([]);
+  const [hiddenCategories, setHiddenCategories] = useState<string[]>([]);
+  const [hiddenItems, setHiddenItems] = useState<string[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'item'; item: SoundItem; currentPath: string; currentRoot: number | null; allPaths: string[] }
+    | { kind: 'category'; categoryID: string; categoryName: string; pack: string; itemCount: number; allPaths: string[] }
+    | { kind: 'pack'; pack: string; isPersonal: boolean; itemCount: number; allPaths: string[] }
+    | null
+  >(null);
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [items, setItems] = useState<SoundItem[]>([]);
   const [mainExists, setMainExists] = useState<boolean>(false);
   const [isScanning, setIsScanning] = useState<boolean>(false);
@@ -404,6 +445,8 @@ const App: React.FC = () => {
       setRootPath(rp);
       setPersonalRoots(prs);
       if (Array.isArray(s.hiddenPacks)) setHiddenPacks(s.hiddenPacks as string[]);
+      if (Array.isArray(s.hiddenCategories)) setHiddenCategories(s.hiddenCategories as string[]);
+      if (Array.isArray(s.hiddenItems)) setHiddenItems(s.hiddenItems as string[]);
       if (Array.isArray(s.favorites)) setFavorites(s.favorites as string[]);
       if (Array.isArray(s.recents)) setRecents(s.recents as string[]);
       if (s.projectKey && typeof s.projectKey === 'object') setProjectKey(s.projectKey as MusicalKey);
@@ -421,15 +464,32 @@ const App: React.FC = () => {
       if (typeof s.videoSFXDensity === 'string') setVideoSFXDensity(s.videoSFXDensity as VideoSFXDensity);
       if (Array.isArray(s.stack)) setStack(s.stack as StackLane[]);
 
+      // Instant Boot: show cached library immediately (< 50ms), then refresh silently in background Worker Thread
+      let hadCache = false;
+      try {
+        const cached = await window.fcxpAPI.getCachedLibrary(rp, prs);
+        if (cached.hit && cached.items.length > 0) {
+          hadCache = true;
+          setMainExists(cached.mainExists);
+          setItems(cached.items);
+          setSelectedID(cached.items[0].id);
+          setNav({ kind: 'all' });
+        }
+      } catch {}
+
       setIsScanning(true);
       const scan = await window.fcxpAPI.scanLibraries(rp, prs);
-      setMainExists(scan.mainExists);
-      setItems(scan.items);
-      if (scan.items.length > 0) {
-        setSelectedID(scan.items[0].id);
-        setNav({ kind: 'all' });
-      } else {
-        setNav({ kind: 'setup' });
+      if (!scan.superseded) {
+        setMainExists(scan.mainExists);
+        setItems(scan.items);
+        if (scan.items.length > 0) {
+          if (!hadCache) {
+            setSelectedID(scan.items[0].id);
+            setNav({ kind: 'all' });
+          }
+        } else {
+          setNav({ kind: 'setup' });
+        }
       }
       setIsScanning(false);
 
@@ -457,14 +517,18 @@ const App: React.FC = () => {
   const rescanAll = useCallback(
     async (nextRoot: string, nextPersonal: string[]) => {
       setIsScanning(true);
-      const scan = await window.fcxpAPI.scanLibraries(nextRoot, nextPersonal);
-      setMainExists(scan.mainExists);
-      setItems(scan.items);
-      if (scan.items.length > 0 && !selectedID) setSelectedID(scan.items[0].id);
-      setIsScanning(false);
-      return scan.items;
+      try {
+        const scan = await window.fcxpAPI.scanLibraries(nextRoot, nextPersonal);
+        if (scan.superseded) return items;
+        setMainExists(scan.mainExists);
+        setItems(scan.items);
+        if (scan.items.length > 0 && !selectedID) setSelectedID(scan.items[0].id);
+        return scan.items;
+      } finally {
+        setIsScanning(false);
+      }
     },
-    [selectedID]
+    [selectedID, items]
   );
 
   // Derived Collections
@@ -475,8 +539,14 @@ const App: React.FC = () => {
   }, [items]);
 
   const visibleItems = useMemo(
-    () => items.filter((i) => !hiddenPacks.includes(i.pack)),
-    [items, hiddenPacks]
+    () =>
+      items.filter(
+        (i) =>
+          !hiddenPacks.includes(i.pack) &&
+          !hiddenCategories.includes(i.categoryID) &&
+          !hiddenItems.includes(i.id)
+      ),
+    [items, hiddenPacks, hiddenCategories, hiddenItems]
   );
 
   const totalTonalFiles = useMemo(
@@ -490,19 +560,26 @@ const App: React.FC = () => {
   );
 
   const packGroups = useMemo(() => {
-    const map = new Map<string, Map<string, { id: string; name: string; count: number; order: number }>>();
+    const map = new Map<
+      string,
+      { isPersonal: boolean; categories: Map<string, { id: string; name: string; count: number; order: number }> }
+    >();
     for (const it of visibleItems) {
-      if (!map.has(it.pack)) map.set(it.pack, new Map());
-      const cmap = map.get(it.pack)!;
+      if (!map.has(it.pack)) {
+        map.set(it.pack, { isPersonal: it.id.startsWith('my:'), categories: new Map() });
+      }
+      const entry = map.get(it.pack)!;
+      if (it.id.startsWith('my:')) entry.isPersonal = true;
+      const cmap = entry.categories;
       const fileCount = Math.max(1, Object.keys(it.variants).length);
       const cur = cmap.get(it.categoryID);
       if (cur) cur.count += fileCount;
       else cmap.set(it.categoryID, { id: it.categoryID, name: it.category, count: fileCount, order: it.categoryOrder });
     }
-    return Array.from(map.entries()).map(([pack, cmap]) => ({
+    return Array.from(map.entries()).map(([pack, entry]) => ({
       pack,
-      isPersonal: Array.from(cmap.keys()).some((k) => k.startsWith('my:')),
-      categories: Array.from(cmap.values()).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)),
+      isPersonal: entry.isPersonal,
+      categories: Array.from(entry.categories.values()).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)),
     }));
   }, [visibleItems]);
 
@@ -595,6 +672,153 @@ const App: React.FC = () => {
     const next = favorites.includes(id) ? favorites.filter((f) => f !== id) : [id, ...favorites];
     setFavorites(next);
     persist({ favorites: next });
+  };
+
+  // Library Delete / Hide Helpers
+  const collectItemPaths = (it: SoundItem): string[] => {
+    const out: string[] = [];
+    for (const p of Object.values(it.variants || {})) {
+      if (p) out.push(p);
+    }
+    if (it.singlePath) out.push(it.singlePath);
+    return Array.from(new Set(out));
+  };
+
+  const openDeleteItemModal = (it: SoundItem) => {
+    const res = resolveSound(it, projectKey, relativeMatch, keyOverrides[it.id]);
+    setDeleteTarget({
+      kind: 'item',
+      item: it,
+      currentPath: res.path,
+      currentRoot: res.root,
+      allPaths: collectItemPaths(it),
+    });
+  };
+
+  const openDeleteCategoryModal = (categoryID: string, categoryName: string, pack: string) => {
+    const catItems = items.filter((i) => i.categoryID === categoryID);
+    const allPaths = Array.from(new Set(catItems.flatMap(collectItemPaths)));
+    setDeleteTarget({
+      kind: 'category',
+      categoryID,
+      categoryName,
+      pack,
+      itemCount: catItems.length,
+      allPaths,
+    });
+  };
+
+  const openDeletePackModal = (pack: string, isPersonal: boolean) => {
+    const packItems = items.filter((i) => i.pack === pack);
+    const allPaths = Array.from(new Set(packItems.flatMap(collectItemPaths)));
+    setDeleteTarget({
+      kind: 'pack',
+      pack,
+      isPersonal,
+      itemCount: packItems.length,
+      allPaths,
+    });
+  };
+
+  const removePersonalRootByPack = async (pack: string) => {
+    const baseName = (fp: string) => fp.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || fp;
+    const next = personalRoots.filter((p) => baseName(p) !== pack);
+    setPersonalRoots(next);
+    persist({ personalRoots: next });
+    if (nav.kind === 'category' && nav.categoryID.startsWith(`${pack}/`)) setNav({ kind: 'all' });
+    if (nav.kind === 'pack' && nav.pack === pack) setNav({ kind: 'all' });
+    await rescanAll(rootPath, next);
+    showToast(`Đã gỡ thư mục "${pack}" khỏi Kho của tôi`);
+  };
+
+  const hideSingleItem = (id: string, name: string) => {
+    const next = Array.from(new Set([...hiddenItems, id]));
+    setHiddenItems(next);
+    persist({ hiddenItems: next });
+    if (selectedID === id) setSelectedID(null);
+    showToast(`Đã ẩn "${name}" khỏi danh sách (file gốc vẫn giữ nguyên)`);
+  };
+
+  const hideSingleCategory = (categoryID: string, categoryName: string) => {
+    const next = Array.from(new Set([...hiddenCategories, categoryID]));
+    setHiddenCategories(next);
+    persist({ hiddenCategories: next });
+    if (nav.kind === 'category' && nav.categoryID === categoryID) setNav({ kind: 'all' });
+    showToast(`Đã ẩn mục "${categoryName}" (file gốc vẫn giữ nguyên)`);
+  };
+
+  const hideSinglePack = (pack: string) => {
+    const next = Array.from(new Set([...hiddenPacks, pack]));
+    setHiddenPacks(next);
+    persist({ hiddenPacks: next });
+    if (nav.kind === 'category' && nav.categoryID.startsWith(`${pack}/`)) setNav({ kind: 'all' });
+    if (nav.kind === 'pack' && nav.pack === pack) setNav({ kind: 'all' });
+    showToast(`Đã ẩn album "${packDisplayName(pack)}" (file gốc vẫn giữ nguyên)`);
+  };
+
+  const executeTrashPaths = async (pathsToDelete: string[], label: string, removePersonalPack?: string) => {
+    if (pathsToDelete.length === 0) {
+      setDeleteTarget(null);
+      return;
+    }
+    setIsDeleting(true);
+    try {
+      audioEngine.evictPaths(pathsToDelete);
+      const { trashed, failed } = await window.fcxpAPI.trashFiles(pathsToDelete);
+      if (trashed.length > 0) {
+        const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+        const removedSet = new Set(trashed.map(norm));
+        const removedItemIds = new Set<string>();
+
+        setItems((prev) => {
+          const next: SoundItem[] = [];
+          for (const it of prev) {
+            const nextVariants: Record<number, string> = {};
+            for (const [k, fp] of Object.entries(it.variants || {})) {
+              if (!removedSet.has(norm(fp))) {
+                nextVariants[Number(k)] = fp;
+              }
+            }
+            const nextSingle = it.singlePath && !removedSet.has(norm(it.singlePath)) ? it.singlePath : undefined;
+            if (Object.keys(nextVariants).length > 0 || nextSingle) {
+              next.push({ ...it, variants: nextVariants, singlePath: nextSingle });
+            } else {
+              removedItemIds.add(it.id);
+            }
+          }
+          return next;
+        });
+
+        if (removedItemIds.size > 0) {
+          if (selectedID && removedItemIds.has(selectedID)) setSelectedID(null);
+          const nextFavs = favorites.filter((id) => !removedItemIds.has(id));
+          const nextRecs = recents.filter((id) => !removedItemIds.has(id));
+          const nextStack = stack.filter((l) => !removedItemIds.has(l.itemID));
+          setFavorites(nextFavs);
+          setRecents(nextRecs);
+          setStack(nextStack);
+          persist({ favorites: nextFavs, recents: nextRecs, stack: nextStack });
+        }
+
+        if (removePersonalPack) {
+          const baseName = (fp: string) => fp.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || fp;
+          const nextPR = personalRoots.filter((p) => baseName(p) !== removePersonalPack);
+          setPersonalRoots(nextPR);
+          persist({ personalRoots: nextPR });
+        }
+
+        if (failed.length > 0) {
+          showToast(`Đã chuyển ${trashed.length} file vào Thùng rác (${failed.length} file không xóa được)`);
+        } else {
+          showToast(`🗑 Đã chuyển ${trashed.length} file (${label}) vào Thùng rác`);
+        }
+      } else if (failed.length > 0) {
+        showToast(`Không thể xóa file: ${failed[0].error}`);
+      }
+    } finally {
+      setIsDeleting(false);
+      setDeleteTarget(null);
+    }
   };
 
   const addSoundToStack = (it: SoundItem, atOffset?: number) => {
@@ -1524,30 +1748,46 @@ const App: React.FC = () => {
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {packDisplayName(g.pack)}
                     </span>
-                    <button
-                      className="nav-header-btn"
-                      title="Ẩn bộ thư viện này"
-                      onClick={() => {
-                        const next = [...hiddenPacks, g.pack];
-                        setHiddenPacks(next);
-                        persist({ hiddenPacks: next });
-                      }}
-                    >
-                      👁
-                    </button>
+                    <div className="nav-header-actions">
+                      <button
+                        className="nav-header-btn"
+                        title="Ẩn album này khỏi danh sách"
+                        onClick={() => hideSinglePack(g.pack)}
+                      >
+                        👁
+                      </button>
+                      <button
+                        className="nav-header-btn danger"
+                        title="Xóa album này…"
+                        onClick={() => openDeletePackModal(g.pack, false)}
+                      >
+                        🗑
+                      </button>
+                    </div>
                   </div>
                   {g.categories.map((cat) => (
-                    <button
-                      key={cat.id}
-                      className={`nav-item ${nav.kind === 'category' && nav.categoryID === cat.id ? 'active' : ''}`}
-                      onClick={() => setNav({ kind: 'category', categoryID: cat.id })}
-                    >
-                      <span className="nav-item-left">
-                        <span className="cat-dot" style={{ background: categoryColor(cat.name) }} />
-                        <span className="nav-item-label">{cat.name}</span>
-                      </span>
-                      <span className="nav-badge">{cat.count}</span>
-                    </button>
+                    <div className="nav-cat-row" key={cat.id}>
+                      <button
+                        className={`nav-item ${nav.kind === 'category' && nav.categoryID === cat.id ? 'active' : ''}`}
+                        onClick={() => setNav({ kind: 'category', categoryID: cat.id })}
+                      >
+                        <span className="nav-item-left">
+                          <span className="cat-dot" style={{ background: categoryColor(cat.name) }} />
+                          <span className="nav-item-label">{cat.name}</span>
+                        </span>
+                        <span className="nav-badge">{cat.count}</span>
+                      </button>
+                      <button
+                        className="nav-cat-del"
+                        title={`Ẩn / Xóa mục "${cat.name}"`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openDeleteCategoryModal(cat.id, cat.name, g.pack);
+                        }}
+                      >
+                        🗑
+                      </button>
+                    </div>
                   ))}
                 </div>
               ))}
@@ -1562,32 +1802,49 @@ const App: React.FC = () => {
                 .map((g) => (
                   <div key={g.pack} style={{ marginBottom: 4 }}>
                     <div className="nav-header" style={{ paddingTop: 2, color: 'var(--gold)' }}>
-                      <span>📁 {g.pack}</span>
-                      <button
-                        className="nav-header-btn"
-                        title="Gỡ thư mục này khỏi Kho của tôi"
-                        onClick={async () => {
-                          const next = personalRoots.filter((p) => !p.endsWith(g.pack));
-                          setPersonalRoots(next);
-                          persist({ personalRoots: next });
-                          await rescanAll(rootPath, next);
-                        }}
-                      >
-                        ✕
-                      </button>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        📁 {g.pack}
+                      </span>
+                      <div className="nav-header-actions">
+                        <button
+                          className="nav-header-btn"
+                          title="Gỡ thư mục này khỏi Kho của tôi (giữ nguyên file gốc)"
+                          onClick={() => void removePersonalRootByPack(g.pack)}
+                        >
+                          ✕
+                        </button>
+                        <button
+                          className="nav-header-btn danger"
+                          title="Xóa album / thư mục này…"
+                          onClick={() => openDeletePackModal(g.pack, true)}
+                        >
+                          🗑
+                        </button>
+                      </div>
                     </div>
                     {g.categories.map((cat) => (
-                      <button
-                        key={cat.id}
-                        className={`nav-item ${nav.kind === 'category' && nav.categoryID === cat.id ? 'active' : ''}`}
-                        onClick={() => setNav({ kind: 'category', categoryID: cat.id })}
-                      >
-                        <span className="nav-item-left">
-                          <span className="cat-dot" style={{ background: categoryColor(cat.name) }} />
-                          <span className="nav-item-label">{cat.name}</span>
-                        </span>
-                        <span className="nav-badge">{cat.count}</span>
-                      </button>
+                      <div className="nav-cat-row" key={cat.id}>
+                        <button
+                          className={`nav-item ${nav.kind === 'category' && nav.categoryID === cat.id ? 'active' : ''}`}
+                          onClick={() => setNav({ kind: 'category', categoryID: cat.id })}
+                        >
+                          <span className="nav-item-left">
+                            <span className="cat-dot" style={{ background: categoryColor(cat.name) }} />
+                            <span className="nav-item-label">{cat.name}</span>
+                          </span>
+                          <span className="nav-badge">{cat.count}</span>
+                        </button>
+                        <button
+                          className="nav-cat-del"
+                          title={`Ẩn / Xóa mục "${cat.name}"`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openDeleteCategoryModal(cat.id, cat.name, g.pack);
+                          }}
+                        >
+                          🗑
+                        </button>
+                      </div>
                     ))}
                   </div>
                 ))}
@@ -1610,15 +1867,29 @@ const App: React.FC = () => {
               </button>
             </div>
 
-            {/* Hidden Packs */}
-            {hiddenPacks.length > 0 && (
+            {/* Hidden Packs, Categories & Tracks */}
+            {(hiddenPacks.length > 0 || hiddenCategories.length > 0 || hiddenItems.length > 0) && (
               <div className="nav-section">
                 <div className="nav-header">
-                  <span>Đã ẩn ({hiddenPacks.length})</span>
+                  <span>Đã ẩn ({hiddenPacks.length + hiddenCategories.length + hiddenItems.length})</span>
+                  <button
+                    className="nav-header-btn"
+                    style={{ color: 'var(--gold)', fontSize: 10.5 }}
+                    title="Hiện lại tất cả mục đã ẩn"
+                    onClick={() => {
+                      setHiddenPacks([]);
+                      setHiddenCategories([]);
+                      setHiddenItems([]);
+                      persist({ hiddenPacks: [], hiddenCategories: [], hiddenItems: [] });
+                      showToast('Đã hiện lại toàn bộ album và bài nhạc đã ẩn');
+                    }}
+                  >
+                    Hiện tất
+                  </button>
                 </div>
                 {hiddenPacks.map((hp) => (
                   <div
-                    key={hp}
+                    key={`hp:${hp}`}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -1629,7 +1900,7 @@ const App: React.FC = () => {
                     }}
                   >
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {packDisplayName(hp)}
+                      📦 {packDisplayName(hp)}
                     </span>
                     <button
                       className="nav-header-btn"
@@ -1644,6 +1915,70 @@ const App: React.FC = () => {
                     </button>
                   </div>
                 ))}
+                {hiddenCategories.map((hc) => (
+                  <div
+                    key={`hc:${hc}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '4px 8px',
+                      fontSize: 11.5,
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      📂 {hc.split('/').pop() || hc}
+                    </span>
+                    <button
+                      className="nav-header-btn"
+                      style={{ color: 'var(--gold)' }}
+                      onClick={() => {
+                        const next = hiddenCategories.filter((x) => x !== hc);
+                        setHiddenCategories(next);
+                        persist({ hiddenCategories: next });
+                      }}
+                    >
+                      Hiện
+                    </button>
+                  </div>
+                ))}
+                {hiddenItems.slice(0, 12).map((hi) => {
+                  const found = itemsById.get(hi);
+                  return (
+                    <div
+                      key={`hi:${hi}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '4px 8px',
+                        fontSize: 11.5,
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        🎵 {found?.name || hi.split('/').pop() || hi}
+                      </span>
+                      <button
+                        className="nav-header-btn"
+                        style={{ color: 'var(--gold)' }}
+                        onClick={() => {
+                          const next = hiddenItems.filter((x) => x !== hi);
+                          setHiddenItems(next);
+                          persist({ hiddenItems: next });
+                        }}
+                      >
+                        Hiện
+                      </button>
+                    </div>
+                  );
+                })}
+                {hiddenItems.length > 12 && (
+                  <div style={{ padding: '2px 8px', fontSize: 11, color: 'var(--text-muted)' }}>
+                    …và {hiddenItems.length - 12} bài khác
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2745,6 +3080,13 @@ const App: React.FC = () => {
                         >
                           ＋
                         </button>
+                        <button
+                          className="mini-action danger"
+                          title="Ẩn hoặc xóa bài này…"
+                          onClick={() => openDeleteItemModal(it)}
+                        >
+                          🗑
+                        </button>
                       </div>
                     </div>
                   );
@@ -3063,6 +3405,13 @@ const App: React.FC = () => {
                     🎹 Xuất trọn bộ {roots.length} tông…
                   </button>
                 )}
+                <button
+                  className="btn btn-danger"
+                  style={{ gridColumn: '1 / -1' }}
+                  onClick={() => openDeleteItemModal(selectedItem)}
+                >
+                  🗑 Ẩn / Xóa bài này…
+                </button>
               </div>
 
               <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
@@ -3072,6 +3421,165 @@ const App: React.FC = () => {
           );
         })()}
       </div>
+
+      {/* ================= DELETE / HIDE CONFIRMATION MODAL ================= */}
+      {deleteTarget && (
+        <div className="modal-backdrop" onClick={() => !isDeleting && setDeleteTarget(null)}>
+          <div className="modal-card" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ fontSize: 16, fontWeight: 800, color: '#ff9c9c' }}>
+                {deleteTarget.kind === 'item'
+                  ? '🗑 Ẩn hoặc Xóa bài nhạc'
+                  : deleteTarget.kind === 'category'
+                  ? '🗑 Ẩn hoặc Xóa mục nhạc'
+                  : '🗑 Gỡ / Xóa Album'}
+              </h3>
+              <button className="icon-btn" disabled={isDeleting} onClick={() => setDeleteTarget(null)}>
+                ✕
+              </button>
+            </div>
+
+            {deleteTarget.kind === 'item' && (
+              <>
+                <div style={{ fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.5 }}>
+                  <b>{deleteTarget.item.name}</b>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    Thuộc: {packDisplayName(deleteTarget.item.pack)} · {deleteTarget.item.category}
+                    {deleteTarget.allPaths.length > 1
+                      ? ` · Gồm ${deleteTarget.allPaths.length} file WAV các tông`
+                      : ' · 1 file âm thanh'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                  <button
+                    className="btn"
+                    disabled={isDeleting}
+                    onClick={() => {
+                      hideSingleItem(deleteTarget.item.id, deleteTarget.item.name);
+                      setDeleteTarget(null);
+                    }}
+                  >
+                    👁 Chỉ ẩn khỏi app (giữ nguyên file trên ổ đĩa)
+                  </button>
+                  {deleteTarget.allPaths.length > 1 && deleteTarget.currentPath && (
+                    <button
+                      className="btn btn-danger"
+                      disabled={isDeleting}
+                      onClick={() =>
+                        void executeTrashPaths(
+                          [deleteTarget.currentPath],
+                          `${deleteTarget.item.name} — tông ${deleteTarget.currentRoot != null ? pitchName(deleteTarget.currentRoot) : ''}`
+                        )
+                      }
+                    >
+                      🗑 Xóa chỉ tông hiện tại ({deleteTarget.currentRoot != null ? pitchName(deleteTarget.currentRoot) : '1 file'}) vào Thùng rác
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-danger"
+                    disabled={isDeleting}
+                    onClick={() => void executeTrashPaths(deleteTarget.allPaths, deleteTarget.item.name)}
+                  >
+                    {isDeleting
+                      ? '⏳ Đang chuyển vào Thùng rác…'
+                      : deleteTarget.allPaths.length > 1
+                      ? `🗑 Xóa trọn bộ ${deleteTarget.allPaths.length} file các tông vào Thùng rác`
+                      : '🗑 Xóa file này vào Thùng rác'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {deleteTarget.kind === 'category' && (
+              <>
+                <div style={{ fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.5 }}>
+                  Mục <b>{deleteTarget.categoryName}</b> ({packDisplayName(deleteTarget.pack)})
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    Gồm <b>{deleteTarget.itemCount}</b> bài ({deleteTarget.allPaths.length} file trên ổ đĩa).
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                  <button
+                    className="btn"
+                    disabled={isDeleting}
+                    onClick={() => {
+                      hideSingleCategory(deleteTarget.categoryID, deleteTarget.categoryName);
+                      setDeleteTarget(null);
+                    }}
+                  >
+                    👁 Chỉ ẩn mục này khỏi app (giữ nguyên file gốc)
+                  </button>
+                  <button
+                    className="btn btn-danger"
+                    disabled={isDeleting}
+                    onClick={() => void executeTrashPaths(deleteTarget.allPaths, deleteTarget.categoryName)}
+                  >
+                    {isDeleting
+                      ? '⏳ Đang chuyển vào Thùng rác…'
+                      : `🗑 Xóa toàn bộ ${deleteTarget.allPaths.length} file vào Thùng rác`}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {deleteTarget.kind === 'pack' && (
+              <>
+                <div style={{ fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.5 }}>
+                  Album <b>{packDisplayName(deleteTarget.pack)}</b>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    Gồm <b>{deleteTarget.itemCount}</b> bài ({deleteTarget.allPaths.length} file trên ổ đĩa).
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                  {deleteTarget.isPersonal ? (
+                    <button
+                      className="btn"
+                      disabled={isDeleting}
+                      onClick={async () => {
+                        const pk = deleteTarget.pack;
+                        setDeleteTarget(null);
+                        await removePersonalRootByPack(pk);
+                      }}
+                    >
+                      ✕ Gỡ thư mục khỏi Kho của tôi (giữ nguyên file gốc)
+                    </button>
+                  ) : (
+                    <button
+                      className="btn"
+                      disabled={isDeleting}
+                      onClick={() => {
+                        hideSinglePack(deleteTarget.pack);
+                        setDeleteTarget(null);
+                      }}
+                    >
+                      👁 Chỉ ẩn album này khỏi app (giữ nguyên file gốc)
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-danger"
+                    disabled={isDeleting}
+                    onClick={() =>
+                      void executeTrashPaths(
+                        deleteTarget.allPaths,
+                        packDisplayName(deleteTarget.pack),
+                        deleteTarget.isPersonal ? deleteTarget.pack : undefined
+                      )
+                    }
+                  >
+                    {isDeleting
+                      ? '⏳ Đang chuyển vào Thùng rác…'
+                      : `🗑 Xóa toàn bộ ${deleteTarget.allPaths.length} file trong album vào Thùng rác`}
+                  </button>
+                </div>
+              </>
+            )}
+
+            <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>
+              💡 Mọi thao tác xóa file đều đưa vào <b>Recycle Bin / Thùng rác</b> của hệ điều hành nên bạn vẫn có thể khôi phục lại nếu đổi ý.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* ================= AI SETTINGS MODAL (ChatGPT · DeepSeek 4.1 Flash · Gemini) ================= */}
       {showAISettings && (
