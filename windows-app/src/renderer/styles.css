@@ -844,6 +844,31 @@ body,
   color: #fff;
 }
 
+.th-lane.mix-open {
+  height: auto !important;
+  min-height: 118px;
+  padding-bottom: 6px;
+}
+.lane-dsp-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 8px;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  font-size: 9.5px;
+  color: var(--text-secondary);
+}
+.lane-dsp-strip label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lane-dsp-strip input[type='range'] {
+  width: 100%;
+  height: 3px;
+}
+
 /* ================= REFERENCE DOCK ================= */
 .ref-dock {
   margin: 0 12px 10px;
@@ -1304,6 +1329,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

@@ -1,5 +1,18 @@
+import { analyzeReferenceStructure } from '../core/audioEar';
 import { analyzeMonoSamples } from '../core/keyDetector';
-import { formatTimePrecise, ReferenceAnalysis, VideoAnalysis, VideoEvent, VideoShot, VideoThumbnail } from '../core/models';
+import { MixRoleCategory, STUDIO_MIXING_MATRIX } from '../core/musicRules';
+import {
+  formatTimePrecise,
+  MixPreset,
+  ReferenceAnalysis,
+  ReverbPreset,
+  VideoAnalysis,
+  VideoEvent,
+  VideoShot,
+  VideoThumbnail,
+} from '../core/models';
+
+export type { MixRoleCategory };
 
 export interface MixLaneSpec {
   filePath: string;
@@ -8,6 +21,181 @@ export interface MixLaneSpec {
   length?: number | null;
   fadeIn?: number | null;
   fadeOut?: number | null;
+  pan?: number;
+  hpfHz?: number;
+  lpfHz?: number;
+  lpfEndHz?: number;
+  reverbSend?: number;
+  playbackRate?: number;
+  duckByImpacts?: boolean;
+  isImpact?: boolean;
+  mixRole?: MixRoleCategory;
+  /** Peak time (seconds) inside clip for smooth ducking on Whoosh/Transition/Riser peaks */
+  peakTime?: number;
+}
+
+export interface MixOptions {
+  reverbPreset?: ReverbPreset;
+  autoDuck?: boolean;
+  mixPreset?: MixPreset;
+}
+
+/**
+ * Measures active (non-silent) RMS loudness of an AudioBuffer so loudly mastered SFX
+ * and softer musical stems are automatically leveled into a cohesive studio pocket.
+ */
+function measureActiveRms(buf: AudioBuffer): number {
+  const ch0 = buf.getChannelData(0);
+  const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+  const n = ch0.length;
+  if (n < 64) return 0.12;
+
+  const stride = Math.max(1, Math.floor(n / 18000));
+  const winSamples = Math.max(16, Math.floor((buf.sampleRate * 0.05) / stride));
+  const frameRms: number[] = [];
+  let sumSq = 0;
+  let cnt = 0;
+
+  for (let i = 0; i < n; i += stride) {
+    const s = ch1 ? 0.5 * (ch0[i] + ch1[i]) : ch0[i];
+    sumSq += s * s;
+    cnt++;
+    if (cnt >= winSamples) {
+      frameRms.push(Math.sqrt(sumSq / cnt));
+      sumSq = 0;
+      cnt = 0;
+    }
+  }
+  if (cnt > 0) frameRms.push(Math.sqrt(sumSq / cnt));
+  if (frameRms.length === 0) return 0.12;
+
+  // Keep top 45% loudest windows (ignores long reverb/silence tails so hits & pads measure fairly)
+  frameRms.sort((a, b) => b - a);
+  const take = Math.max(1, Math.ceil(frameRms.length * 0.45));
+  let avg = 0;
+  for (let i = 0; i < take; i++) avg += frameRms[i];
+  return Math.max(0.004, avg / take);
+}
+
+function computeAutoLevelGain(buf: AudioBuffer, role: MixRoleCategory | undefined, preset: MixPreset): number {
+  if (preset === 'raw' || !role) return 1.0;
+  const rms = measureActiveRms(buf);
+  const target = STUDIO_MIXING_MATRIX[role]?.targetRms ?? 0.12;
+  const ratio = target / Math.max(0.008, rms);
+  // Smooth clamped auto-gain (prevents boosting quiet noise floors or crushing dynamics)
+  const clamped = Math.max(0.28, Math.min(2.15, Math.pow(ratio, 0.82)));
+  return preset === 'punchy' && (role === 'impact' || role === 'drum') ? clamped * 1.12 : clamped;
+}
+
+interface DuckEvent {
+  time: number;
+  depth: number;     // gain multiplier at deepest dip (e.g. 0.58 for Hit, 0.78 for Whoosh)
+  attack: number;    // seconds
+  release: number;   // seconds
+}
+
+/**
+ * Generates a single unified Float32Array gain curve combining:
+ * - Equal-power S-curve Fade In & Fade Out (zero abrupt linear ramps)
+ * - Automatic 15ms cosine Anti-Click micro-fades on clip boundaries
+ * - Silky cosine Sidechain Ducking around Impacts & Whoosh/Transition peaks
+ */
+function buildUnifiedGainCurve(
+  baseVol: number,
+  segAbsStart: number,
+  segDur: number,
+  clipAbsStart: number,
+  clipTotalDur: number,
+  fadeIn: number,
+  fadeOut: number,
+  duckEvents: DuckEvent[]
+): Float32Array {
+  const steps = Math.max(16, Math.min(1200, Math.ceil(segDur * 55)));
+  const curve = new Float32Array(steps);
+  const microFade = Math.min(0.018, segDur * 0.15);
+  const effFi = Math.max(microFade, fadeIn);
+  const effFo = Math.max(microFade, fadeOut);
+  const clipAbsEnd = clipAbsStart + clipTotalDur;
+
+  for (let i = 0; i < steps; i++) {
+    const frac = i / (steps - 1);
+    const tAbs = segAbsStart + frac * segDur;
+    const tInClip = tAbs - clipAbsStart;
+    const tFromEnd = clipAbsEnd - tAbs;
+
+    // Equal-power sine/cosine fades
+    let env = 1.0;
+    if (effFi > 0 && tInClip < effFi) {
+      const u = Math.max(0, Math.min(1, tInClip / effFi));
+      env *= Math.sin(u * Math.PI * 0.5);
+    }
+    if (effFo > 0 && tFromEnd < effFo) {
+      const u = Math.max(0, Math.min(1, tFromEnd / effFo));
+      env *= Math.sin(u * Math.PI * 0.5);
+    }
+
+    // Apply smooth cosine sidechain ducking
+    let duckMult = 1.0;
+    for (const ev of duckEvents) {
+      const dt = tAbs - ev.time;
+      if (dt >= -ev.attack && dt <= ev.release) {
+        let amt = 0;
+        if (dt < 0) {
+          const u = (dt + ev.attack) / Math.max(0.005, ev.attack);
+          amt = 0.5 - 0.5 * Math.cos(u * Math.PI);
+        } else {
+          const u = dt / Math.max(0.02, ev.release);
+          amt = 0.5 + 0.5 * Math.cos(u * Math.PI);
+        }
+        const m = 1 - amt * (1 - ev.depth);
+        if (m < duckMult) duckMult = m;
+      }
+    }
+
+    curve[i] = Math.max(0.0001, baseVol * env * duckMult);
+  }
+  return curve;
+}
+
+function buildReverbIR(ctx: BaseAudioContext, preset: ReverbPreset): AudioBuffer | null {
+  if (preset === 'none') return null;
+  const sr = ctx.sampleRate;
+  const cfg =
+    preset === 'room'
+      ? { duration: 1.0, decay: 3.2, preDelay: 0.012 }
+      : preset === 'cavern'
+      ? { duration: 3.4, decay: 2.1, preDelay: 0.036 }
+      : { duration: 2.1, decay: 2.6, preDelay: 0.022 }; // 'hall'
+
+  const len = Math.max(1, Math.floor(sr * cfg.duration));
+  const preSamples = Math.floor(sr * cfg.preDelay);
+  const ir = ctx.createBuffer(2, len, sr);
+
+  // Deterministic PRNG for consistent live preview & offline WAV export
+  let seed = preset === 'room' ? 104729 : preset === 'cavern' ? 32452843 : 15485863;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = ir.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      if (i < preSamples) {
+        data[i] = 0;
+        continue;
+      }
+      const norm = (i - preSamples) / Math.max(1, len - preSamples);
+      const env = Math.pow(1 - norm, cfg.decay);
+      // Gentle progressive damping on reverb tail
+      const damp = 0.25 + 0.65 * (1 - norm);
+      const noise = nextRand();
+      lp = lp + damp * (noise - lp);
+      data[i] = lp * env * 0.48;
+    }
+  }
+  return ir;
 }
 
 function filePathToMediaUrl(fp: string): string {
@@ -77,13 +265,18 @@ class BrowserAudioEngine {
   private stackToken = 0;
   private stackSources: AudioBufferSourceNode[] = [];
   private activeStackNodes = new Set<AudioBufferSourceNode>();
+  private activeStackAuxNodes: AudioNode[] = [];
   private stackStartedAt = 0;
   private stackFrom = 0;
   private stackDuration = 0;
   private lastLanes: MixLaneSpec[] = [];
   private lastMinDur = 0;
+  private lastMixOpts: MixOptions = { reverbPreset: 'hall', autoDuck: true, mixPreset: 'cinema' };
   public isStackPlaying = false;
   public loopStack = false;
+  public reverbPreset: ReverbPreset = 'hall';
+  public autoDuck = true;
+  public mixPreset: MixPreset = 'cinema';
 
   public onStateChange?: () => void;
 
@@ -496,7 +689,15 @@ class BrowserAudioEngine {
     for (let i = 0, j = 0; j < mono.length && i < maxFrames; i += factor, j++) {
       mono[j] = ch1 ? 0.5 * (ch0[i] + ch1[i]) : ch0[i];
     }
-    return analyzeMonoSamples(mono, outRate);
+    const keyRes = analyzeMonoSamples(mono, outRate);
+    const struct = analyzeReferenceStructure(mono, outRate, buf.duration, keyRes.bpm);
+    return {
+      ...keyRes,
+      duration: buf.duration,
+      energyCurve: struct.energyCurve,
+      sections: struct.sections,
+      dropTimes: struct.dropTimes,
+    };
   }
 
   toggleReference(): void {
@@ -531,15 +732,288 @@ class BrowserAudioEngine {
     this.onStateChange?.();
   }
 
+  // Shared Cinema DSP Mix Graph Builder (identical chain for live preview & 24-bit WAV export)
+  // Auto-RMS Leveling -> Per-Lane EQ Carving & Dynamic LPF Sweep -> Stereo Pan -> Equal-Power S-Curve + Smart Ducking
+  // -> Shared Pre-Delayed Stereo Reverb Bus -> 3-Stage Cinema Master Bus (Glue Comp -> Tone EQ -> Peak Limiter)
+  private scheduleDspMixGraph(
+    ctx: BaseAudioContext,
+    entries: Array<{ lane: MixLaneSpec; buf: AudioBuffer }>,
+    from: number,
+    startAt: number,
+    minDuration: number,
+    mixOpts: MixOptions
+  ): { sources: AudioBufferSourceNode[]; auxNodes: AudioNode[]; maxEnd: number } {
+    const auxNodes: AudioNode[] = [];
+    const sources: AudioBufferSourceNode[] = [];
+    const preset: ReverbPreset = mixOpts.reverbPreset ?? this.reverbPreset ?? 'hall';
+    const enableDuck = mixOpts.autoDuck ?? this.autoDuck;
+    const mixPreset: MixPreset = mixOpts.mixPreset ?? this.mixPreset ?? 'cinema';
+
+    // === 3-STAGE CINEMA MASTER BUS ===
+    const masterBus = ctx.createGain();
+    masterBus.gain.value = 0.94;
+    auxNodes.push(masterBus);
+
+    let masterTail: AudioNode = masterBus;
+
+    if (mixPreset !== 'raw') {
+      // Stage 1: Gentle Bus Glue Compressor (melts music & SFX into one cohesive track)
+      const glue = ctx.createDynamicsCompressor();
+      glue.threshold.value = mixPreset === 'punchy' ? -15 : -13;
+      glue.knee.value = 12;
+      glue.ratio.value = mixPreset === 'punchy' ? 3.2 : 2.3;
+      glue.attack.value = 0.022;
+      glue.release.value = 0.18;
+      masterTail.connect(glue);
+      masterTail = glue;
+      auxNodes.push(glue);
+
+      // Stage 2: Subtle Mastering Tone Shaper (warm sub, clean 310Hz mud dip, silky air)
+      const lowShelf = ctx.createBiquadFilter();
+      lowShelf.type = 'lowshelf';
+      lowShelf.frequency.value = 78;
+      lowShelf.gain.value = mixPreset === 'punchy' ? 1.8 : mixPreset === 'clean' ? 0.4 : 1.0;
+
+      const mudCut = ctx.createBiquadFilter();
+      mudCut.type = 'peaking';
+      mudCut.frequency.value = 310;
+      mudCut.Q.value = 1.1;
+      mudCut.gain.value = mixPreset === 'clean' ? -1.6 : -1.2;
+
+      const airShelf = ctx.createBiquadFilter();
+      airShelf.type = 'highshelf';
+      airShelf.frequency.value = 9200;
+      airShelf.gain.value = mixPreset === 'punchy' ? 1.4 : mixPreset === 'clean' ? 1.2 : 0.9;
+
+      masterTail.connect(lowShelf);
+      lowShelf.connect(mudCut);
+      mudCut.connect(airShelf);
+      masterTail = airShelf;
+      auxNodes.push(lowShelf, mudCut, airShelf);
+    }
+
+    // Stage 3: True Peak Limiter (zero clipping ceiling)
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -1.0;
+    limiter.knee.value = 2;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.0015;
+    limiter.release.value = 0.065;
+    masterTail.connect(limiter);
+    limiter.connect(ctx.destination);
+    auxNodes.push(limiter);
+
+    // Master Cinematic Reverb Send Bus (HPF 200Hz + LPF 5.8kHz on wet return so SFX sit inside the room!)
+    let reverbInput: GainNode | null = null;
+    const anyReverb = preset !== 'none' && entries.some((e) => (e.lane.reverbSend ?? 0) > 0.01);
+    if (anyReverb) {
+      const ir = buildReverbIR(ctx, preset);
+      if (ir) {
+        reverbInput = ctx.createGain();
+        reverbInput.gain.value = 1.0;
+        const revHpf = ctx.createBiquadFilter();
+        revHpf.type = 'highpass';
+        revHpf.frequency.value = 200;
+        const revLpf = ctx.createBiquadFilter();
+        revLpf.type = 'lowpass';
+        revLpf.frequency.value = 5800;
+        const convolver = ctx.createConvolver();
+        convolver.buffer = ir;
+        const revWet = ctx.createGain();
+        revWet.gain.value = preset === 'cavern' ? 0.56 : preset === 'room' ? 0.4 : 0.48;
+
+        reverbInput.connect(revHpf);
+        revHpf.connect(revLpf);
+        revLpf.connect(convolver);
+        convolver.connect(revWet);
+        revWet.connect(masterBus);
+        auxNodes.push(reverbInput, revHpf, revLpf, convolver, revWet);
+      }
+    }
+
+    // Build Multi-Source Sidechain Ducking timeline (Impacts duck deeper; Transitions/Whooshes carve a gentle pocket!)
+    const duckEvents: DuckEvent[] = [];
+    if (enableDuck && mixPreset !== 'raw') {
+      for (const { lane, buf } of entries) {
+        if (lane.isImpact || lane.mixRole === 'impact') {
+          duckEvents.push({
+            time: lane.offset,
+            depth: mixPreset === 'punchy' ? 0.52 : 0.6,
+            attack: 0.025,
+            release: 0.52,
+          });
+        } else if (lane.mixRole === 'transition') {
+          const center = lane.offset + (lane.peakTime ?? Math.min(0.9, buf.duration * 0.45));
+          duckEvents.push({
+            time: center,
+            depth: 0.76,
+            attack: 0.16,
+            release: 0.38,
+          });
+        }
+      }
+    }
+
+    let maxEnd = minDuration;
+
+    for (const { lane, buf } of entries) {
+      const rate = lane.playbackRate && lane.playbackRate >= 0.5 && lane.playbackRate <= 2.0 ? lane.playbackRate : 1.0;
+      const scaledDur = buf.duration / rate;
+      const playLen = lane.length && lane.length > 0 ? Math.min(lane.length, scaledDur) : scaledDur;
+      const laneEnd = lane.offset + playLen;
+      if (laneEnd > maxEnd) maxEnd = laneEnd;
+      if (laneEnd <= from + 0.02) continue;
+
+      const rel = lane.offset - from;
+      const segAbsStart = rel >= 0 ? lane.offset : from;
+      const segDur = rel >= 0 ? playLen : playLen - -rel;
+      if (segDur <= 0.02) continue;
+      const segCtxStart = rel >= 0 ? startAt + rel : startAt;
+      const bufStartSec = rel >= 0 ? 0 : -rel * rate;
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = rate;
+
+      let tail: AudioNode = src;
+
+      // 1. Per-lane High-Pass Filter (uses explicit override OR formal STUDIO_MIXING_MATRIX rule!)
+      const rule = lane.mixRole ? STUDIO_MIXING_MATRIX[lane.mixRole] : undefined;
+      const effectiveHpf = lane.hpfHz ?? (mixPreset !== 'raw' ? rule?.hpfHz : undefined);
+      if (effectiveHpf && effectiveHpf >= 25 && effectiveHpf <= 4000) {
+        const hpf = ctx.createBiquadFilter();
+        hpf.type = 'highpass';
+        hpf.frequency.value = effectiveHpf;
+        hpf.Q.value = 0.707;
+        tail.connect(hpf);
+        tail = hpf;
+        auxNodes.push(hpf);
+      }
+
+      // 2. Formal Rulebook Spectral Carving EQ (Mud Cut 300-380Hz + Vocal/Lead Clarity Pocket 2.6-3kHz + SFX Silk Roll-off)
+      if (mixPreset !== 'raw' && rule) {
+        if (rule.mudCut) {
+          const mud = ctx.createBiquadFilter();
+          mud.type = 'peaking';
+          mud.frequency.value = rule.mudCut.freq;
+          mud.Q.value = rule.mudCut.q;
+          mud.gain.value = rule.mudCut.gainDb;
+          tail.connect(mud);
+          tail = mud;
+          auxNodes.push(mud);
+        }
+        if (rule.presenceBand) {
+          const pres = ctx.createBiquadFilter();
+          pres.type = 'peaking';
+          pres.frequency.value = rule.presenceBand.freq;
+          pres.Q.value = rule.presenceBand.q;
+          pres.gain.value = rule.presenceBand.gainDb;
+          tail.connect(pres);
+          tail = pres;
+          auxNodes.push(pres);
+        }
+        if (rule.lpfHz && lane.lpfHz == null && lane.lpfEndHz == null) {
+          const ruleLpf = ctx.createBiquadFilter();
+          ruleLpf.type = 'lowpass';
+          ruleLpf.frequency.value = rule.lpfHz;
+          ruleLpf.Q.value = 0.65;
+          tail.connect(ruleLpf);
+          tail = ruleLpf;
+          auxNodes.push(ruleLpf);
+        }
+      }
+
+      // 3. Per-lane Low-Pass Filter + Automated LPF Sweep (lpfHz -> lpfEndHz)
+      const hasStaticLpf = lane.lpfHz != null && lane.lpfHz >= 300 && lane.lpfHz <= 18500;
+      const hasSweepLpf = lane.lpfEndHz != null && lane.lpfEndHz >= 300 && lane.lpfEndHz <= 19500;
+      if (hasStaticLpf || hasSweepLpf) {
+        const lpf = ctx.createBiquadFilter();
+        lpf.type = 'lowpass';
+        lpf.Q.value = 0.72;
+        const fStart = Math.max(300, Math.min(19500, lane.lpfHz ?? 18000));
+        const fEnd = Math.max(300, Math.min(19500, lane.lpfEndHz ?? fStart));
+        if (Math.abs(fEnd - fStart) > 80 && segDur > 0.2) {
+          // Interpolate starting frequency if seeking mid-clip
+          const prog = rel < 0 ? Math.min(0.99, (-rel) / Math.max(0.1, playLen)) : 0;
+          const curStart = fStart * Math.pow(fEnd / fStart, prog);
+          lpf.frequency.setValueAtTime(curStart, segCtxStart);
+          lpf.frequency.exponentialRampToValueAtTime(fEnd, segCtxStart + segDur);
+        } else {
+          lpf.frequency.value = fStart;
+        }
+        tail.connect(lpf);
+        tail = lpf;
+        auxNodes.push(lpf);
+      }
+
+      // 4. Stereo Panner
+      const panVal = Math.max(-1, Math.min(1, lane.pan ?? 0));
+      if (Math.abs(panVal) > 0.01 && typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = panVal;
+        tail.connect(panner);
+        tail = panner;
+        auxNodes.push(panner);
+      }
+
+      // 5. Auto-RMS Loudness Leveling + Unified Equal-Power S-Curve + Smart Ducking Gain Envelope
+      const autoLevel = computeAutoLevelGain(buf, lane.mixRole, mixPreset);
+      const effectiveVol = Math.max(0.0001, Math.min(1.45, lane.volume * autoLevel));
+      const fi = lane.fadeIn && lane.fadeIn > 0 ? Math.min(lane.fadeIn, playLen * 0.5) : 0;
+      const fo = lane.fadeOut && lane.fadeOut > 0 ? Math.min(lane.fadeOut, playLen * 0.5) : 0;
+      const shouldDuck = enableDuck && !!lane.duckByImpacts && !lane.isImpact && lane.mixRole !== 'impact' && lane.mixRole !== 'transition';
+
+      const gain = ctx.createGain();
+      const curve = buildUnifiedGainCurve(
+        effectiveVol,
+        segAbsStart,
+        segDur,
+        lane.offset,
+        playLen,
+        fi,
+        fo,
+        shouldDuck ? duckEvents : []
+      );
+      gain.gain.setValueAtTime(curve[0], segCtxStart);
+      gain.gain.setValueCurveAtTime(curve, segCtxStart, segDur);
+
+      tail.connect(gain);
+      gain.connect(masterBus);
+      auxNodes.push(gain);
+
+      // 6. Reverb Send (uses explicit send OR Rulebook 3D Depth plane send so SFX sit INSIDE the music hall!)
+      const rawRevSend = lane.reverbSend ?? (mixPreset !== 'raw' ? rule?.reverbSend : 0) ?? 0;
+      const revSendAmt = Math.max(0, Math.min(1, rawRevSend));
+      if (reverbInput && revSendAmt > 0.01) {
+        const sendGain = ctx.createGain();
+        sendGain.gain.value = revSendAmt;
+        gain.connect(sendGain);
+        sendGain.connect(reverbInput);
+        auxNodes.push(sendGain);
+      }
+
+      src.start(segCtxStart, bufStartSec, segDur * rate);
+      sources.push(src);
+    }
+
+    return { sources, auxNodes, maxEnd };
+  }
+
   // Multi-track Stack playback
-  async playStack(lanes: MixLaneSpec[], from = 0, minDuration = 0): Promise<void> {
+  async playStack(lanes: MixLaneSpec[], from = 0, minDuration = 0, mixOpts?: MixOptions): Promise<void> {
     this.stopPreview(false);
     this.stopStack(false);
     if (lanes.length === 0 && minDuration <= 0) return;
 
     const token = ++this.stackToken;
     const ctx = this.getContext();
-    const buffers = await Promise.all(
+    const effectiveOpts: MixOptions = {
+      reverbPreset: mixOpts?.reverbPreset ?? this.reverbPreset,
+      autoDuck: mixOpts?.autoDuck ?? this.autoDuck,
+      mixPreset: mixOpts?.mixPreset ?? this.mixPreset,
+    };
+
+    const rawBuffers = await Promise.all(
       lanes.map(async (l) => {
         try {
           return { lane: l, buf: await this.decodeFile(l.filePath) };
@@ -552,60 +1026,18 @@ class BrowserAudioEngine {
     // Abort cleanly if stopStack / stopAll / another playStack happened while decoding
     if (token !== this.stackToken) return;
 
+    const entries = rawBuffers.filter((x): x is { lane: MixLaneSpec; buf: AudioBuffer } => x !== null);
     const startAt = ctx.currentTime + 0.05;
-    let maxEnd = minDuration;
+    const { sources, auxNodes, maxEnd } = this.scheduleDspMixGraph(ctx, entries, from, startAt, minDuration, effectiveOpts);
 
-    for (const entry of buffers) {
-      if (!entry) continue;
-      if (token !== this.stackToken) break;
-      const { lane, buf } = entry;
-      const playLen = lane.length && lane.length > 0 ? Math.min(lane.length, buf.duration) : buf.duration;
-      const laneEnd = lane.offset + playLen;
-      if (laneEnd > maxEnd) maxEnd = laneEnd;
-      if (laneEnd <= from + 0.02) continue;
-
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const gain = ctx.createGain();
-      const vol = Math.max(0, Math.min(1.3, lane.volume));
-      const fi = lane.fadeIn && lane.fadeIn > 0 ? Math.min(lane.fadeIn, playLen * 0.5) : 0;
-      const fo = lane.fadeOut && lane.fadeOut > 0 ? Math.min(lane.fadeOut, playLen * 0.5) : 0;
-
-      const rel = lane.offset - from;
-      if (rel >= 0) {
-        const t0 = startAt + rel;
-        if (fi > 0.01) {
-          gain.gain.setValueAtTime(0.0001, t0);
-          gain.gain.linearRampToValueAtTime(vol, t0 + fi);
-        } else {
-          gain.gain.setValueAtTime(vol, t0);
-        }
-        if (fo > 0.01) {
-          gain.gain.setValueAtTime(vol, t0 + playLen - fo);
-          gain.gain.linearRampToValueAtTime(0.0001, t0 + playLen);
-        }
-        src.connect(gain);
-        gain.connect(ctx.destination);
-        src.start(t0, 0, playLen);
-      } else {
-        const into = -rel;
-        const rem = playLen - into;
-        if (rem <= 0.02) continue;
-        gain.gain.setValueAtTime(vol, startAt);
-        if (fo > 0.01 && rem > fo) {
-          gain.gain.setValueAtTime(vol, startAt + rem - fo);
-          gain.gain.linearRampToValueAtTime(0.0001, startAt + rem);
-        }
-        src.connect(gain);
-        gain.connect(ctx.destination);
-        src.start(startAt, into, rem);
-      }
+    for (const src of sources) {
       src.onended = () => {
         this.activeStackNodes.delete(src);
       };
       this.activeStackNodes.add(src);
       this.stackSources.push(src);
     }
+    this.activeStackAuxNodes.push(...auxNodes);
 
     if (token !== this.stackToken) {
       this.stopStack(false);
@@ -614,6 +1046,7 @@ class BrowserAudioEngine {
 
     this.lastLanes = lanes;
     this.lastMinDur = minDuration;
+    this.lastMixOpts = effectiveOpts;
     this.stackStartedAt = startAt;
     this.stackFrom = from;
     this.stackDuration = maxEnd;
@@ -626,7 +1059,7 @@ class BrowserAudioEngine {
     const t = this.stackFrom + Math.max(0, this.ctx.currentTime - this.stackStartedAt);
     if (t >= this.stackDuration + 0.05) {
       if (this.loopStack) {
-        void this.playStack(this.lastLanes, 0, this.lastMinDur);
+        void this.playStack(this.lastLanes, 0, this.lastMinDur, this.lastMixOpts);
         return 0;
       } else {
         this.stopStack();
@@ -644,6 +1077,12 @@ class BrowserAudioEngine {
     for (const s of this.activeStackNodes) {
       this.disposeSourceNode(s);
     }
+    for (const n of this.activeStackAuxNodes) {
+      try {
+        n.disconnect();
+      } catch {}
+    }
+    this.activeStackAuxNodes = [];
     this.activeStackNodes.clear();
     this.stackSources = [];
     this.isStackPlaying = false;
@@ -660,52 +1099,29 @@ class BrowserAudioEngine {
     this.onStateChange?.();
   }
 
-  // Offline 24-bit / 48 kHz WAV Mix Renderer with Peak Limiter
-  async renderMixToWavBytes(lanes: MixLaneSpec[], sampleRate = 48000): Promise<Uint8Array> {
+  // Offline 24-bit / 48 kHz WAV Mix Renderer with full DSP Chain (EQ + Pan + Ducking + Reverb + Peak Limiter)
+  async renderMixToWavBytes(lanes: MixLaneSpec[], sampleRate = 48000, mixOpts?: MixOptions): Promise<Uint8Array> {
     const decoded = await Promise.all(
       lanes.map(async (l) => ({ lane: l, buf: await this.decodeFile(l.filePath) }))
     );
+    const preset: ReverbPreset = mixOpts?.reverbPreset ?? this.reverbPreset ?? 'hall';
+    const reverbTail = preset === 'none' ? 0.25 : preset === 'room' ? 1.0 : preset === 'cavern' ? 2.6 : 1.8;
+
     let totalSec = 0.5;
     for (const { lane, buf } of decoded) {
-      const len = lane.length && lane.length > 0 ? Math.min(lane.length, buf.duration) : buf.duration;
-      totalSec = Math.max(totalSec, lane.offset + len + 0.25);
+      const rate = lane.playbackRate && lane.playbackRate >= 0.5 && lane.playbackRate <= 2.0 ? lane.playbackRate : 1.0;
+      const scaledDur = buf.duration / rate;
+      const len = lane.length && lane.length > 0 ? Math.min(lane.length, scaledDur) : scaledDur;
+      totalSec = Math.max(totalSec, lane.offset + len + reverbTail);
     }
     const totalFrames = Math.max(1, Math.ceil(totalSec * sampleRate));
     const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
 
-    // Master Peak Limiter (identical purpose to kAudioUnitSubType_PeakLimiter on macOS)
-    const limiter = offline.createDynamicsCompressor();
-    limiter.threshold.value = -1.5;
-    limiter.knee.value = 0;
-    limiter.ratio.value = 20;
-    limiter.attack.value = 0.002;
-    limiter.release.value = 0.08;
-    limiter.connect(offline.destination);
-
-    for (const { lane, buf } of decoded) {
-      const playLen = lane.length && lane.length > 0 ? Math.min(lane.length, buf.duration) : buf.duration;
-      const src = offline.createBufferSource();
-      src.buffer = buf;
-      const gain = offline.createGain();
-      const vol = Math.max(0, Math.min(1.3, lane.volume));
-      const t0 = Math.max(0, lane.offset);
-      const fi = lane.fadeIn && lane.fadeIn > 0 ? Math.min(lane.fadeIn, playLen * 0.5) : 0;
-      const fo = lane.fadeOut && lane.fadeOut > 0 ? Math.min(lane.fadeOut, playLen * 0.5) : 0;
-
-      if (fi > 0.01) {
-        gain.gain.setValueAtTime(0.0001, t0);
-        gain.gain.linearRampToValueAtTime(vol, t0 + fi);
-      } else {
-        gain.gain.setValueAtTime(vol, t0);
-      }
-      if (fo > 0.01) {
-        gain.gain.setValueAtTime(vol, t0 + playLen - fo);
-        gain.gain.linearRampToValueAtTime(0.0001, t0 + playLen);
-      }
-      src.connect(gain);
-      gain.connect(limiter);
-      src.start(t0, 0, playLen);
-    }
+    this.scheduleDspMixGraph(offline, decoded, 0, 0, 0, {
+      reverbPreset: preset,
+      autoDuck: mixOpts?.autoDuck ?? this.autoDuck,
+      mixPreset: mixOpts?.mixPreset ?? this.mixPreset,
+    });
 
     const rendered = await offline.startRendering();
     return encodeWav24Bit(rendered);

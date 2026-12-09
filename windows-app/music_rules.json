@@ -1,0 +1,40 @@
+{
+  "version": "1.0.0",
+  "title": "Bộ Quy Tắc Hòa Âm · Phối Khí · Thanh Nhạc · Mixing Chính Thống",
+  "description": "Chuẩn phối nhạc phim & mix Nhạc + SFX (-14 LUFS video standard, -1.0 dBFS ceiling). Chỉnh trực tiếp file này để tinh chỉnh gu phối/mix của app.",
+  "harmony": {
+    "singleChordDriverRule": "Không bao giờ xếp đè 2 vòng hợp âm khác nhau (Story Loop / Chord Progression / Melody) tại cùng một thời điểm.",
+    "zeroTonalDetuneRule": "Không bao giờ dùng playbackRate kéo tốc độ trên loop có cao độ; chỉ áp dụng cho trống atonal.",
+    "twelveToneChordProgression": "Tự động dịch keyOverride theo từng ô nhịp trên các lớp Pad/Drone/Hit 12 tông (áp dụng Common-Tone Voice Leading qua Relative Major/Minor).",
+    "progressions": [
+      { "id": "epic_minor", "roman": "i - VI - III - VII", "example_Am": "Am -> F -> C -> G", "use": "Điện ảnh hùng tráng / Trailer" },
+      { "id": "inception_lift", "roman": "i - v - VII - IV", "example_Am": "Am -> Em -> G -> D", "use": "Dâng trào sử thi (kiểu Inception)" },
+      { "id": "emotional_minor", "roman": "i - iv - VI - V", "example_Am": "Am -> Dm -> F -> E", "use": "Sâu lắng cảm xúc / Ballad" },
+      { "id": "andalusian_drama", "roman": "i - VII - VI - V", "example_Am": "Am -> G -> F -> E", "use": "Kịch tính bi tráng / Hành động" },
+      { "id": "suspense_pedal", "roman": "i - i - VI - V", "example_Am": "Am -> Am -> F -> E", "use": "Hồi hộp / Kinh dị" },
+      { "id": "inspiring_major", "roman": "I - V - vi - IV", "example_C": "C -> G -> Am -> F", "use": "Tươi sáng / TVC / Vlog / Cưới" },
+      { "id": "hopeful_lift_major", "roman": "IV - I - V - vi", "example_C": "F -> C -> G -> Am", "use": "Mở rộng hy vọng / Du lịch" }
+    ]
+  },
+  "phrasing_and_orchestration": {
+    "phraseBars": 4,
+    "breathBeats": 0.75,
+    "preDropSilenceBeats": 0.75,
+    "chordCrossfadeSec": 0.65,
+    "densityBudget": {
+      "intro": 3,
+      "build": 4,
+      "breakdown": 2,
+      "climax": 5
+    }
+  },
+  "mixing_matrix": {
+    "bed": { "targetRms": 0.072, "hpfHz": 165, "lpfHz": 7200, "mudCutDb": -3.2, "vocalPocket2600HzDb": -2.8, "reverbSend": 0.36, "depth": "far" },
+    "melody": { "targetRms": 0.124, "hpfHz": 130, "mudCutDb": -1.4, "presence2800HzDb": 1.4, "reverbSend": 0.22, "depth": "front" },
+    "rhythm": { "targetRms": 0.102, "hpfHz": 110, "lpfHz": 11500, "mudCutDb": -2.0, "vocalPocket2600HzDb": -1.2, "reverbSend": 0.14, "depth": "mid" },
+    "drum": { "targetRms": 0.138, "hpfHz": 36, "mudCut380HzDb": -2.2, "reverbSend": 0.11, "pan": 0, "depth": "front" },
+    "transition": { "targetRms": 0.082, "hpfHz": 175, "lpfHz": 9200, "vocalPocket2900HzDb": -2.2, "reverbSend": 0.40, "depth": "far" },
+    "riser": { "targetRms": 0.094, "hpfHz": 185, "lpfHz": 10200, "vocalPocket3000HzDb": -1.6, "reverbSend": 0.36, "depth": "mid" },
+    "impact": { "targetRms": 0.155, "lpfHz": 12000, "mudCut300HzDb": -1.6, "reverbSend": 0.30, "pan": 0, "depth": "mid" }
+  }
+}

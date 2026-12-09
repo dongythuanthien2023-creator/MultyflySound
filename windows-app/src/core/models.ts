@@ -85,6 +85,21 @@ export function tonalityColor(t: Tonality): string {
   }
 }
 
+export interface AudioProfile {
+  /** Exact second of max RMS energy inside the file (for razor-sharp Riser/Whoosh alignment) */
+  peakTime: number;
+  /** Spectral brightness 0..1 (0 = warm/dark, 1 = crisp/bright) */
+  brightness: number;
+  /** Low-frequency energy share 0..1 (sub/bass weight < 220 Hz) */
+  bassWeight: number;
+  /** Rhythmic/transient density 0..1 (0 = smooth drone, 1 = busy groove) */
+  density: number;
+  /** Normalized loudness/intensity 0..1 */
+  energy: number;
+  /** Dynamic shape */
+  envelope: 'swell' | 'percussive' | 'sustained' | 'evolving';
+}
+
 export interface SoundItem {
   id: string;
   name: string;
@@ -102,6 +117,7 @@ export interface SoundItem {
   singlePath?: string;
   duration: number;
   sampleRate: number;
+  profile?: AudioProfile;
 }
 
 export interface ResolvedSound {
@@ -180,24 +196,45 @@ export function packDisplayName(p: string): string {
   return p;
 }
 
+export type ReverbPreset = 'none' | 'room' | 'hall' | 'cavern';
+export type ComposeStyle = 'auto' | 'cinematic' | 'modern' | 'emotional' | 'tension' | 'minimal';
+export type MixPreset = 'cinema' | 'clean' | 'punchy' | 'raw';
+
 export interface StackLane {
   id: string;
   itemID: string;
   offset: number;
   volume: number;
   muted: boolean;
+  locked?: boolean;
   keyOverride?: number | null;
   length?: number | null;
   fadeIn?: number | null;
   fadeOut?: number | null;
+  /** Stereo pan: -1 (left) .. 0 (center) .. +1 (right) */
+  pan?: number;
+  /** High-pass filter cutoff in Hz (0/undefined = off) */
+  hpfHz?: number;
+  /** Low-pass filter cutoff in Hz (0/undefined = off) */
+  lpfHz?: number;
+  /** Optional dynamic LPF sweep target Hz (smoothly ramps from lpfHz -> lpfEndHz over clip duration!) */
+  lpfEndHz?: number;
+  /** Send amount to master reverb bus (0..1) */
+  reverbSend?: number;
+  /** Playback rate ratio for BPM sync (default 1.0, atonal drums only) */
+  playbackRate?: number;
+  /** Automatically duck this lane briefly when Impact/Hit/Boom/Whoosh lanes land */
+  duckByImpacts?: boolean;
   note?: string;
 }
 
 export function effectiveLaneLength(lane: StackLane, fileDuration: number): number {
+  const rate = lane.playbackRate && lane.playbackRate > 0.25 ? lane.playbackRate : 1;
+  const scaledDur = fileDuration / rate;
   if (lane.length != null && lane.length > 0) {
-    return Math.min(lane.length, fileDuration);
+    return Math.min(lane.length, scaledDur);
   }
-  return fileDuration;
+  return scaledDur;
 }
 
 export interface ReferenceAnalysis {
@@ -205,6 +242,10 @@ export interface ReferenceAnalysis {
   confidence: number;
   candidates: Array<{ key: MusicalKey; score: number }>;
   bpm?: number;
+  duration?: number;
+  energyCurve?: number[];
+  sections?: ArrangementSection[];
+  dropTimes?: number[];
 }
 
 export interface ArrangementSection {
@@ -233,6 +274,8 @@ export interface Arrangement {
   lanes: StackLane[];
   engine: string;
   prompt: string;
+  reverbPreset?: ReverbPreset;
+  chordProgression?: string;
   notice?: string;
   tokenUsage?: TokenUsage;
 }

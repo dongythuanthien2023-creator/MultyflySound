@@ -13,8 +13,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { scanLibrary, scanPersonalFolder } from './src/core/scanner';
+import { analyzeWavBuffer } from './src/core/audioEar';
 import { analyzeMonoSamples } from './src/core/keyDetector';
-import { composeOfflineMusic, composeOfflineVideoSFX, normalizeDeepSeekKey, normalizeOpenAIKey } from './src/core/composer';
+import { composeOfflineMusic, composeOfflineVideoSFX, harmonicTierOf, normalizeDeepSeekKey, normalizeOpenAIKey } from './src/core/composer';
+import { CHORD_PROGRESSIONS, resolveChordKeyOverride } from './src/core/musicRules';
 import { buildFCPXML } from './src/core/fcpxml';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tndp-selftest-'));
@@ -78,10 +80,90 @@ try {
   console.log('✓ [2/6] Temperley Chroma FFT KeyDetector OK:', keyRes.key);
 
   const allItems = [...mainItems, ...personalItems];
-  const musicArr = composeOfflineMusic('Intro 20 giây hành động kịch tính, kết bằng cú hit hiện logo', allItems, { preferAdded: true });
+  // Verify Audio Ear WAV profiling
+  const earRes = analyzeWavBuffer(fs.readFileSync(path.join(userDir, 'Dark Piano Loop Am 120bpm.wav')), { detectKeyBpm: true });
+  if (!earRes || earRes.profile.peakTime <= 0) throw new Error('Audio Ear WAV analysis failed');
+
+  const musicArr = composeOfflineMusic('Intro 20 giây hành động kịch tính, kết bằng cú hit hiện logo', allItems, { preferAdded: true, style: 'cinematic' });
   if (musicArr.lanes.length < 3) throw new Error('Too few music lanes');
   if (!musicArr.lanes.some((l) => l.itemID.startsWith('my:'))) throw new Error('Did not blend user_added items');
-  console.log('✓ [3/6] Multi-Library Music Composer OK:', musicArr.lanes.length, 'lanes');
+  if (!musicArr.lanes.some((l) => (l.reverbSend ?? 0) > 0 || (l.hpfHz ?? 0) > 0)) throw new Error('Auto-Mix DSP params missing');
+
+  // Verify ZERO tonal pitch-detuning!
+  const byId = new Map(allItems.map((x) => [x.id, x]));
+  for (const lane of musicArr.lanes) {
+    const it = byId.get(lane.itemID);
+    if (it && it.tonality !== 'atonal' && it.tonality !== 'anyKey' && lane.playbackRate && Math.abs(lane.playbackRate - 1) > 0.005) {
+      throw new Error('Tonal loop was detuned via playbackRate: ' + it.name);
+    }
+  }
+
+  // Verify ZERO overlapping different chordal progressions!
+  const chordalLanes = musicArr.lanes.filter((l) => {
+    const it = byId.get(l.itemID);
+    return it && harmonicTierOf(it) === 'chordal';
+  }).sort((a, b) => a.offset - b.offset);
+  for (let i = 0; i < chordalLanes.length - 1; i++) {
+    const a = chordalLanes[i];
+    const b = chordalLanes[i + 1];
+    if (a.itemID === b.itemID) continue;
+    const itA = byId.get(a.itemID);
+    const endA = a.offset + (a.length ?? itA.duration);
+    if (endA > b.offset + 0.4) throw new Error('Two different chordal tracks overlapped!');
+  }
+
+  const lockedSample = { ...musicArr.lanes[0], locked: true };
+  const regenArr = composeOfflineMusic('Intro 20 giây hành động kịch tính', allItems, { preferAdded: true, lockedLanes: [lockedSample] });
+  if (!regenArr.lanes.some((l) => l.id === lockedSample.id && l.locked)) throw new Error('Locked lane was not preserved on regenerate');
+
+  // Verify 12-Tone Chord Progression Voice Leading (Common-Tone Relative Key safety!)
+  const twelveTonePad = {
+    ...mainItems[0],
+    tonality: 'unspecified',
+    variants: Object.fromEntries(Array.from({ length: 12 }, (_, r) => [r, path.join(pack1, 'Dark Pad (Am).wav')])),
+  };
+  const epicProg = CHORD_PROGRESSIONS.find((p) => p.id === 'epic_minor');
+  const chordRoots = epicProg.steps.map((st) => resolveChordKeyOverride(twelveTonePad, { root: 9, mode: 'minor' }, st));
+  if (chordRoots.join(',') !== '9,5,0,7') {
+    throw new Error('Expected Am->F->C->G roots [9,5,0,7], got ' + chordRoots.join(','));
+  }
+  const progArr = composeOfflineMusic('Nhạc điện ảnh 32 giây hùng tráng', [twelveTonePad, ...personalItems], {
+    duration: 32,
+    forcedKey: { root: 9, mode: 'minor' },
+    forcedBPM: 120,
+    style: 'cinematic',
+    progressionId: 'epic_minor',
+  });
+  const distinctOverrides = new Set(progArr.lanes.filter((l) => l.itemID === twelveTonePad.id && l.keyOverride != null).map((l) => l.keyOverride));
+  if (distinctOverrides.size < 3) throw new Error('Expected 12-tone chord progression to shift across >=3 distinct chords, got ' + distinctOverrides.size);
+
+  // Verify strict per-style SFX policy: emotional & minimal must NOT inject harsh risers/whooshes/hits
+  const emoArr = composeOfflineMusic('Nhạc cảm xúc sâu lắng 30 giây', allItems, { duration: 30, style: 'emotional' });
+  const minArr = composeOfflineMusic('Nhạc tối giản hiện đại 30 giây', allItems, { duration: 30, style: 'minimal' });
+  const isHarshSfx = (itemId: string) => {
+    const it = byId.get(itemId);
+    if (!it) return false;
+    const lc = (it.name + ' ' + it.category).toLowerCase();
+    return lc.includes('whoosh') || lc.includes('riser') || lc.includes('hit') || lc.includes('boom');
+  };
+  if (emoArr.lanes.some((l) => isHarshSfx(l.itemID))) {
+    throw new Error('Emotional style unexpectedly injected harsh SFX!');
+  }
+  if (minArr.lanes.some((l) => isHarshSfx(l.itemID))) {
+    throw new Error('Minimal style unexpectedly injected harsh SFX!');
+  }
+
+  // Verify excludeItemIds creates genuine variety on regenerate
+  const altPad = { ...mainItems[0], id: 'alt-pad-2', name: 'Warm Velvet Pad' };
+  const varietyPool = [...allItems, altPad];
+  const firstEmo = composeOfflineMusic('Nhạc nhẹ nhàng 25 giây', varietyPool, { duration: 25, style: 'emotional' });
+  const usedIds = firstEmo.lanes.map((l) => l.itemID);
+  const secondEmo = composeOfflineMusic('Nhạc nhẹ nhàng 25 giây', varietyPool, { duration: 25, style: 'emotional', excludeItemIds: usedIds });
+  const firstSet = new Set(usedIds);
+  if (!secondEmo.lanes.some((l) => !firstSet.has(l.itemID))) {
+    throw new Error('excludeItemIds did not encourage alternative sound selection!');
+  }
+  console.log('✓ [3/6] Rule Engine v4 (12-Tone Chords + Style SFX Policy + Variety + Zero-Detune + Lock) OK:', progArr.chordProgression);
 
   const videoArr = composeOfflineVideoSFX({
     filePath: 'C:\\\\Videos\\\\demo.mp4',

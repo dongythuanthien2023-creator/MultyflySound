@@ -8,12 +8,14 @@ import {
   camelotCode,
   categoryColor,
   ComposeSourceMode,
+  ComposeStyle,
   dominantKey,
   effectiveLaneLength,
   formatTime,
   formatTimePrecise,
   keyName,
   keyShortName,
+  MixPreset,
   MusicalKey,
   packDisplayName,
   PITCH_IS_BLACK,
@@ -24,6 +26,7 @@ import {
   ReleaseManifest,
   RemoteConfig,
   resolveSound,
+  ReverbPreset,
   SoundItem,
   StackLane,
   subdominantKey,
@@ -38,10 +41,13 @@ import {
   composeCloudVideoSFX,
   composeOfflineMusic,
   composeOfflineVideoSFX,
+  isImpactRole,
   parsePromptIntent,
+  soundRoleOf,
 } from '../core/composer';
+import { CHORD_PROGRESSIONS } from '../core/musicRules';
 import { buildFCPXML, FCPXMLClip } from '../core/fcpxml';
-import { analyzeVideoFile, audioEngine, filePathToMediaUrl, MixLaneSpec } from './audioEngine';
+import { analyzeVideoFile, audioEngine, filePathToMediaUrl, MixLaneSpec, MixRoleCategory } from './audioEngine';
 import { buildSnapshotDemoState } from './demoSnapshot';
 
 interface BootData {
@@ -286,6 +292,7 @@ const App: React.FC = () => {
   // Reference Track
   const [refAnalysis, setRefAnalysis] = useState<ReferenceAnalysis | null>(null);
   const [refName, setRefName] = useState<string | null>(null);
+  const [useReferenceGuide, setUseReferenceGuide] = useState<boolean>(true);
 
   // AI Settings
   const [aiEngine, setAiEngine] = useState<AIEngine>('auto');
@@ -308,6 +315,12 @@ const App: React.FC = () => {
   // Multi-library Compose Source
   const [composeSourceMode, setComposeSourceMode] = useState<ComposeSourceMode>('allBlend');
   const [composeDisabledPacks, setComposeDisabledPacks] = useState<string[]>([]);
+  const [composeStyle, setComposeStyle] = useState<ComposeStyle>('auto');
+  const [chordProgressionId, setChordProgressionId] = useState<string>('auto');
+  const [reverbPreset, setReverbPreset] = useState<ReverbPreset>('hall');
+  const [mixPreset, setMixPreset] = useState<MixPreset>('cinema');
+  const [autoDuck, setAutoDuck] = useState<boolean>(true);
+  const [editingMixLaneID, setEditingMixLaneID] = useState<string | null>(null);
 
   // AI Music Composer State
   const [prompt, setPrompt] = useState<string>(
@@ -317,6 +330,7 @@ const App: React.FC = () => {
   const [lockProjectKey, setLockProjectKey] = useState<boolean>(false);
   const [isComposing, setIsComposing] = useState<boolean>(false);
   const [composerResult, setComposerResult] = useState<Arrangement | null>(null);
+  const [recentUsedItemIds, setRecentUsedItemIds] = useState<string[]>([]);
   const [prevStackBackup, setPrevStackBackup] = useState<StackLane[] | null>(null);
 
   // Stack & Video AI SFX Studio State
@@ -848,6 +862,21 @@ const App: React.FC = () => {
         if (!it) continue;
         const res = resolveSound(it, projectKey, relativeMatch, l.keyOverride);
         if (!res.path) continue;
+        const role = soundRoleOf(it);
+        const mixRole: MixRoleCategory =
+          role === 'pad' || role === 'texture'
+            ? 'bed'
+            : role === 'melody'
+            ? 'melody'
+            : role === 'rhythm'
+            ? 'rhythm'
+            : role === 'drumLoop'
+            ? 'drum'
+            : role === 'riser'
+            ? 'riser'
+            : role === 'transition'
+            ? 'transition'
+            : 'impact';
         out.push({
           filePath: res.path,
           offset: l.offset,
@@ -855,12 +884,42 @@ const App: React.FC = () => {
           length: l.length,
           fadeIn: l.fadeIn,
           fadeOut: l.fadeOut,
+          pan: l.pan,
+          hpfHz: l.hpfHz,
+          lpfHz: l.lpfHz,
+          lpfEndHz: l.lpfEndHz,
+          reverbSend: l.reverbSend,
+          playbackRate: l.playbackRate,
+          duckByImpacts: l.duckByImpacts,
+          isImpact: isImpactRole(role),
+          mixRole,
+          peakTime: it.profile?.peakTime,
         });
       }
       return out;
     },
     [itemsById, projectKey, relativeMatch]
   );
+
+  const toggleLaneLock = (laneId: string) => {
+    const nextStack = stack.map((x) => (x.id === laneId ? { ...x, locked: !x.locked } : x));
+    setStack(nextStack);
+    persist({ stack: nextStack });
+    setComposerResult((prev) =>
+      prev ? { ...prev, lanes: prev.lanes.map((x) => (x.id === laneId ? { ...x, locked: !x.locked } : x)) } : prev
+    );
+  };
+
+  const updateLaneMix = (laneId: string, patch: Partial<StackLane>) => {
+    setStack((prev) => {
+      const next = prev.map((x) => (x.id === laneId ? { ...x, ...patch } : x));
+      persist({ stack: next });
+      return next;
+    });
+    setComposerResult((prev) =>
+      prev ? { ...prev, lanes: prev.lanes.map((x) => (x.id === laneId ? { ...x, ...patch } : x)) } : prev
+    );
+  };
 
   // Synced Video + Stack Playback
   const toggleVideoAndStackPlayback = async () => {
@@ -879,7 +938,7 @@ const App: React.FC = () => {
       await v.play().catch(() => {});
     }
     const specs = buildMixSpecs(stack);
-    await audioEngine.playStack(specs, startAt, videoAnalysis?.duration ?? 0);
+    await audioEngine.playStack(specs, startAt, videoAnalysis?.duration ?? 0, { reverbPreset, autoDuck, mixPreset });
     setIsVideoPlaying(true);
   };
 
@@ -983,7 +1042,7 @@ const App: React.FC = () => {
   };
 
   // Run AI Music Composer
-  const handleRunMusicComposer = async () => {
+  const handleRunMusicComposer = async (keepLocked = false) => {
     if (composePool.length === 0) {
       showToast('Chưa có âm thanh trong thư viện! Hãy chọn hoặc thêm kho nhạc/SFX trước.');
       return;
@@ -992,6 +1051,7 @@ const App: React.FC = () => {
     setPrevStackBackup(stack);
     const preferAdded = composeSourceMode === 'allBlend';
     const forcedKey = lockProjectKey ? projectKey : null;
+    const lockedLanes = keepLocked ? stack.filter((l) => l.locked) : [];
 
     try {
       let arr: Arrangement;
@@ -1008,26 +1068,60 @@ const App: React.FC = () => {
             prompt,
             duration: composeDuration,
             forcedKey,
-            forcedBPM: null,
+            forcedBPM: lockedLanes.length > 0 ? stackBPM : null,
+            style: composeStyle,
+            lockedLanes,
+            referenceAnalysis: useReferenceGuide ? refAnalysis : null,
             preferAdded,
             systemAppend: remoteConfig.composer_system_append,
             items: composePool,
           });
         } catch (cloudErr) {
-          arr = composeOfflineMusic(prompt, composePool, { duration: composeDuration, forcedKey, preferAdded });
-          arr.notice = `AI đám mây gặp lỗi (${(cloudErr as Error).message}) — đã tự động phối bằng Offline Composer.`;
+          arr = composeOfflineMusic(prompt, composePool, {
+            duration: composeDuration,
+            forcedKey,
+            forcedBPM: lockedLanes.length > 0 ? stackBPM : null,
+            style: composeStyle,
+            progressionId: chordProgressionId,
+            lockedLanes,
+            excludeItemIds: recentUsedItemIds,
+            referenceAnalysis: useReferenceGuide ? refAnalysis : null,
+            preferAdded,
+          });
+          arr.notice = `AI đám mây gặp lỗi (${(cloudErr as Error).message}) — đã tự động phối bằng Rule Engine v4.`;
         }
       } else {
-        arr = composeOfflineMusic(prompt, composePool, { duration: composeDuration, forcedKey, preferAdded });
+        arr = composeOfflineMusic(prompt, composePool, {
+          duration: composeDuration,
+          forcedKey,
+          forcedBPM: lockedLanes.length > 0 ? stackBPM : null,
+          style: composeStyle,
+          progressionId: chordProgressionId,
+          lockedLanes,
+          excludeItemIds: recentUsedItemIds,
+          referenceAnalysis: useReferenceGuide ? refAnalysis : null,
+          preferAdded,
+        });
       }
 
+      const nextRev = arr.reverbPreset ?? reverbPreset;
+      setReverbPreset(nextRev);
+      audioEngine.reverbPreset = nextRev;
       setComposerResult(arr);
+      setRecentUsedItemIds((prev) => {
+        const fresh = arr.lanes.filter((l) => !l.locked).map((l) => l.itemID);
+        return Array.from(new Set([...fresh, ...prev])).slice(0, 10);
+      });
       setProjectKey(arr.key);
       setStackBPM(arr.bpm);
       setStack(arr.lanes);
       persist({ stack: arr.lanes, projectKey: arr.key });
-      await audioEngine.playStack(buildMixSpecs(arr.lanes), 0);
-      showToast(`Đã phối "${arr.title}" (${arr.lanes.length} lớp âm thanh)`);
+      await audioEngine.playStack(buildMixSpecs(arr.lanes), 0, 0, { reverbPreset: nextRev, autoDuck, mixPreset });
+      showToast(
+        lockedLanes.length > 0
+          ? `🔒 Đã giữ ${lockedLanes.length} lớp & phối lại "${arr.title}" (${arr.lanes.length} lớp)`
+          : `✨ Đã phối & Auto-Mix "${arr.title}" (${arr.lanes.length} lớp)`
+      );
     } finally {
       setIsComposing(false);
     }
@@ -1040,8 +1134,8 @@ const App: React.FC = () => {
       showToast('Stack đang trống — chưa có lớp âm thanh để xuất WAV.');
       return;
     }
-    showToast('Đang render WAV 24-bit / 48 kHz + Peak Limiter…');
-    const wavBytes = await audioEngine.renderMixToWavBytes(specs, 48000);
+    showToast('Đang render WAV 24-bit / 48 kHz (Auto-RMS + EQ + Reverb + Cinema Glue)…');
+    const wavBytes = await audioEngine.renderMixToWavBytes(specs, 48000, { reverbPreset, autoDuck, mixPreset });
     const saved = await window.fcxpAPI.saveWavFile(`${defaultStem}_${keyShortName(projectKey)}.wav`, wavBytes);
     if (saved) showToast('✓ Đã xuất file WAV 24-bit thành công!');
   };
@@ -1093,7 +1187,7 @@ const App: React.FC = () => {
     if (!videoAnalysis) return;
     const specs = buildMixSpecs(stack);
     showToast('Đang render SFX 24-bit & ghép vào Video MP4…');
-    const wavBytes = specs.length > 0 ? await audioEngine.renderMixToWavBytes(specs, 48000) : null;
+    const wavBytes = specs.length > 0 ? await audioEngine.renderMixToWavBytes(specs, 48000, { reverbPreset, autoDuck, mixPreset }) : null;
     const stem = videoAnalysis.fileName.replace(/\.[^.]+$/, '');
     try {
       const out = await window.fcxpAPI.exportVideoWithSFX({
@@ -1222,6 +1316,53 @@ const App: React.FC = () => {
               <input type="checkbox" checked={snapGrid} onChange={(e) => setSnapGrid(e.target.checked)} />
               Bắt nhịp ({stackBPM} BPM)
             </label>
+            <select
+              className="select-pill"
+              style={{ fontSize: 11, padding: '3px 7px' }}
+              value={mixPreset}
+              title="Chế độ Master Mix Bus (Auto-RMS + EQ + Glue Compressor)"
+              onChange={(e) => {
+                const mp = e.target.value as MixPreset;
+                setMixPreset(mp);
+                audioEngine.mixPreset = mp;
+              }}
+            >
+              <option value="cinema">Mix: Điện ảnh (Mượt)</option>
+              <option value="clean">Mix: Trong trẻo</option>
+              <option value="punchy">Mix: Mạnh mẽ (Trailer)</option>
+              <option value="raw">Mix: Mộc (Tắt Auto-EQ)</option>
+            </select>
+            <select
+              className="select-pill"
+              style={{ fontSize: 11, padding: '3px 7px' }}
+              value={reverbPreset}
+              title="Không gian Reverb tổng (gắn kết các lớp âm thanh)"
+              onChange={(e) => {
+                const rv = e.target.value as ReverbPreset;
+                setReverbPreset(rv);
+                audioEngine.reverbPreset = rv;
+              }}
+            >
+              <option value="none">Reverb: Tắt</option>
+              <option value="room">Reverb: Room</option>
+              <option value="hall">Reverb: Hall</option>
+              <option value="cavern">Reverb: Cavern</option>
+            </select>
+            <label
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}
+              title="Tự động hạ nhẹ nhạc nền khi có cú Hit / Boom"
+            >
+              <input
+                type="checkbox"
+                checked={autoDuck}
+                onChange={(e) => {
+                  const v = e.target.checked;
+                  setAutoDuck(v);
+                  audioEngine.autoDuck = v;
+                }}
+              />
+              Auto-Duck
+            </label>
           </div>
 
           <div className="stack-toolbar-group">
@@ -1334,24 +1475,44 @@ const App: React.FC = () => {
               {stack.map((lane) => {
                 const it = itemsById.get(lane.itemID);
                 const col = categoryColor(it?.category || '');
+                const isEditingMix = editingMixLaneID === lane.id;
                 return (
-                  <div className="th-lane" key={lane.id}>
+                  <div className={`th-lane ${isEditingMix ? 'mix-open' : ''}`} key={lane.id}>
                     <div className="th-lane-bar" style={{ background: col }} />
                     <div className="th-lane-top">
                       <span className="th-lane-name" title={it?.name || lane.itemID}>
+                        {lane.locked ? '🔒 ' : ''}
                         {it?.name || 'Âm thanh'}
                       </span>
-                      <button
-                        className="mini-action"
-                        style={{ width: 18, height: 18, fontSize: 11 }}
-                        onClick={() => {
-                          const next = stack.filter((x) => x.id !== lane.id);
-                          setStack(next);
-                          persist({ stack: next });
-                        }}
-                      >
-                        ✕
-                      </button>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        <button
+                          className="mini-action"
+                          style={{ width: 18, height: 18, fontSize: 10, color: lane.locked ? 'var(--gold)' : undefined }}
+                          title={lane.locked ? 'Đã khoá (giữ khi AI phối lại)' : 'Khoá track này khi AI phối lại'}
+                          onClick={() => toggleLaneLock(lane.id)}
+                        >
+                          {lane.locked ? '🔒' : '🔓'}
+                        </button>
+                        <button
+                          className="mini-action"
+                          style={{ width: 18, height: 18, fontSize: 10, color: isEditingMix ? 'var(--cyan)' : undefined }}
+                          title="Chỉnh Mix DSP (Pan / HPF / Reverb / Ducking)"
+                          onClick={() => setEditingMixLaneID(isEditingMix ? null : lane.id)}
+                        >
+                          🎚
+                        </button>
+                        <button
+                          className="mini-action"
+                          style={{ width: 18, height: 18, fontSize: 11 }}
+                          onClick={() => {
+                            const next = stack.filter((x) => x.id !== lane.id);
+                            setStack(next);
+                            persist({ stack: next });
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
                     </div>
                     <div className="th-lane-controls">
                       <button
@@ -1380,6 +1541,54 @@ const App: React.FC = () => {
                         {lane.offset.toFixed(1)}s
                       </span>
                     </div>
+                    {isEditingMix && (
+                      <div className="lane-dsp-strip">
+                        <label title="Pan trái/phải">
+                          <span>Pan {lane.pan ? (lane.pan > 0 ? `R${Math.round(lane.pan * 100)}` : `L${Math.round(-lane.pan * 100)}`) : 'C'}</span>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.05}
+                            value={lane.pan ?? 0}
+                            onChange={(e) => updateLaneMix(lane.id, { pan: Number(e.target.value) })}
+                          />
+                        </label>
+                        <label title="Cắt trầm High-Pass Filter (Hz)">
+                          <span>HPF {lane.hpfHz ? `${lane.hpfHz}Hz` : 'Tắt'}</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={400}
+                            step={10}
+                            value={lane.hpfHz ?? 0}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              updateLaneMix(lane.id, { hpfHz: v >= 25 ? v : undefined });
+                            }}
+                          />
+                        </label>
+                        <label title="Lượng Reverb gửi vào không gian chung">
+                          <span>Rev {Math.round((lane.reverbSend ?? 0) * 100)}%</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={0.8}
+                            step={0.04}
+                            value={lane.reverbSend ?? 0}
+                            onChange={(e) => updateLaneMix(lane.id, { reverbSend: Number(e.target.value) })}
+                          />
+                        </label>
+                        <label style={{ flexDirection: 'row', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={!!lane.duckByImpacts}
+                            onChange={(e) => updateLaneMix(lane.id, { duckByImpacts: e.target.checked })}
+                          />
+                          <span>Duck theo Hit</span>
+                        </label>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -2674,6 +2883,127 @@ const App: React.FC = () => {
                   </div>
                 )}
 
+                {/* Creative Style & Reverb Bus Row */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Phong cách phối:</span>
+                    <div className="seg-group">
+                      {(
+                        [
+                          ['auto', 'Tự động'],
+                          ['cinematic', 'Điện ảnh'],
+                          ['modern', 'Hiện đại'],
+                          ['emotional', 'Cảm xúc'],
+                          ['tension', 'Căng thẳng'],
+                          ['minimal', 'Tối giản'],
+                        ] as Array<[ComposeStyle, string]>
+                      ).map(([st, lbl]) => (
+                        <button
+                          key={st}
+                          className={`seg-btn ${composeStyle === st ? 'active' : ''}`}
+                          onClick={() => {
+                            setComposeStyle(st);
+                            setRecentUsedItemIds([]);
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <select
+                      className="select-pill"
+                      value={chordProgressionId}
+                      title="Chọn vòng hợp âm chính thống (áp dụng tự động trên kho 12 tông)"
+                      onChange={(e) => setChordProgressionId(e.target.value)}
+                    >
+                      <option value="auto">🎹 Vòng hợp âm: Tự động</option>
+                      {CHORD_PROGRESSIONS.map((cp) => (
+                        <option key={cp.id} value={cp.id}>
+                          🎹 {cp.viName}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="select-pill"
+                      value={mixPreset}
+                      onChange={(e) => {
+                        const mp = e.target.value as MixPreset;
+                        setMixPreset(mp);
+                        audioEngine.mixPreset = mp;
+                      }}
+                    >
+                      <option value="cinema">Mix: Điện ảnh (Mượt)</option>
+                      <option value="clean">Mix: Trong trẻo</option>
+                      <option value="punchy">Mix: Mạnh mẽ (Trailer)</option>
+                      <option value="raw">Mix: Mộc (Tắt Auto-EQ)</option>
+                    </select>
+                    <select
+                      className="select-pill"
+                      value={reverbPreset}
+                      onChange={(e) => {
+                        const rv = e.target.value as ReverbPreset;
+                        setReverbPreset(rv);
+                        audioEngine.reverbPreset = rv;
+                      }}
+                    >
+                      <option value="none">Reverb: Tắt</option>
+                      <option value="room">Không gian: Room (Gọn)</option>
+                      <option value="hall">Không gian: Hall (Điện ảnh)</option>
+                      <option value="cavern">Không gian: Cavern (Sâu/Trailer)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Reference-Guided Musical Structure Toggle (when a Reference Track is loaded) */}
+                {refAnalysis && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '8px 11px',
+                      borderRadius: 9,
+                      background: useReferenceGuide ? 'rgba(237, 189, 107, 0.1)' : 'var(--bg-card)',
+                      border: useReferenceGuide ? '1px solid rgba(237, 189, 107, 0.35)' : '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={useReferenceGuide}
+                        onChange={(e) => setUseReferenceGuide(e.target.checked)}
+                      />
+                      <span>
+                        🎵 <b>Bám cấu trúc &amp; đường năng lượng bài mẫu:</b> {refName || 'Bài tham chiếu'} (
+                        <span style={{ color: 'var(--gold)' }}>
+                          {keyShortName(refAnalysis.key)}
+                          {refAnalysis.bpm ? ` · ${refAnalysis.bpm} BPM` : ''}
+                        </span>
+                        {refAnalysis.sections ? ` · ${refAnalysis.sections.length} đoạn cảm xúc` : ''})
+                      </span>
+                    </label>
+                    {refAnalysis.energyCurve && refAnalysis.energyCurve.length > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 1.5, height: 18 }}>
+                        {refAnalysis.energyCurve.slice(0, 24).map((e, i) => (
+                          <div
+                            key={i}
+                            style={{
+                              width: 3,
+                              height: `${Math.max(18, Math.round(e * 100))}%`,
+                              borderRadius: 1,
+                              background: e >= 0.72 ? 'var(--gold)' : 'rgba(255,255,255,0.28)',
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Multi-Library Source Mode */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -2712,8 +3042,8 @@ const App: React.FC = () => {
                     </span>
                   </div>
 
-                  <button className="btn btn-gold" style={{ padding: '8px 20px', fontSize: 13.5 }} disabled={isComposing} onClick={handleRunMusicComposer}>
-                    {isComposing ? '⏳ AI đang phối nhạc…' : '✨ Soạn nhạc ngay'}
+                  <button className="btn btn-gold" style={{ padding: '8px 20px', fontSize: 13.5 }} disabled={isComposing} onClick={() => void handleRunMusicComposer(false)}>
+                    {isComposing ? '⏳ AI đang phối & Auto-Mix…' : '✨ Soạn nhạc ngay'}
                   </button>
                 </div>
 
@@ -2745,30 +3075,39 @@ const App: React.FC = () => {
               {/* Composer Result Card */}
               {composerResult && (
                 <div className="panel-card">
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <h3 style={{ fontSize: 16.5, fontWeight: 800, color: 'var(--text-primary)' }}>{composerResult.title}</h3>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
+                    <div style={{ flex: '1 1 360px', minWidth: 0 }}>
+                      <h3 style={{ fontSize: 16.5, fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.3 }}>
+                        {composerResult.title}
+                      </h3>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
                         <span className="tag-pill cyan">{composerResult.engine}</span>
                         <span className="tag-pill gold">
                           {keyName(composerResult.key)} · {composerResult.bpm} BPM · {Math.round(composerResult.duration)}s
                         </span>
+                        {composerResult.chordProgression && (
+                          <span className="tag-pill" style={{ borderColor: 'rgba(237, 189, 107, 0.35)', color: 'var(--gold-bright)' }}>
+                            🎹 {composerResult.chordProgression}
+                          </span>
+                        )}
                         {composerResult.tokenUsage && (
                           <span className="tag-pill">{composerResult.tokenUsage.total} tokens</span>
                         )}
                       </div>
-                      <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>{composerResult.summary}</p>
+                      <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 6, lineHeight: 1.45 }}>
+                        {composerResult.summary}
+                      </p>
                       {composerResult.notice && (
-                        <p style={{ fontSize: 11.5, color: 'var(--gold)', marginTop: 3 }}>⚠ {composerResult.notice}</p>
+                        <p style={{ fontSize: 11.5, color: 'var(--gold)', marginTop: 4 }}>⚠ {composerResult.notice}</p>
                       )}
                     </div>
 
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', flexShrink: 0, maxWidth: '100%', alignItems: 'center' }}>
                       <button
                         className="btn btn-gold"
                         onClick={() => {
                           if (audioEngine.isStackPlaying) audioEngine.stopStack();
-                          else audioEngine.playStack(buildMixSpecs(composerResult.lanes), 0);
+                          else audioEngine.playStack(buildMixSpecs(composerResult.lanes), 0, 0, { reverbPreset, autoDuck, mixPreset });
                         }}
                       >
                         {audioEngine.isStackPlaying ? '■ Dừng' : '▶ Nghe thử'}
@@ -2782,7 +3121,17 @@ const App: React.FC = () => {
                       <button className="btn" onClick={() => handleExportFCPXML(composerResult.lanes, false)}>
                         🎞 FCPXML
                       </button>
-                      <button className="btn" onClick={handleRunMusicComposer}>
+                      {composerResult.lanes.some((l) => l.locked) && (
+                        <button
+                          className="btn btn-cyan"
+                          disabled={isComposing}
+                          onClick={() => void handleRunMusicComposer(true)}
+                          title="Giữ nguyên các lớp đã khoá 🔒 và để AI phối sáng tạo các lớp còn lại xung quanh"
+                        >
+                          🔒 Giữ {composerResult.lanes.filter((l) => l.locked).length} lớp & Phối lại
+                        </button>
+                      )}
+                      <button className="btn" disabled={isComposing} onClick={() => void handleRunMusicComposer(false)}>
                         🎲 Bản khác
                       </button>
                     </div>
@@ -2811,7 +3160,7 @@ const App: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Per-Layer AI Reasoning */}
+                  {/* Per-Layer AI Reasoning + Lock & DSP Badges */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                     {composerResult.lanes.map((l) => {
                       const it = itemsById.get(l.itemID);
@@ -2822,21 +3171,43 @@ const App: React.FC = () => {
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
+                            gap: 10,
                             padding: '6px 10px',
                             borderRadius: 7,
-                            background: 'var(--bg-card)',
+                            background: l.locked ? 'rgba(237, 189, 107, 0.09)' : 'var(--bg-card)',
+                            border: l.locked ? '1px solid rgba(237, 189, 107, 0.35)' : '1px solid transparent',
                             fontSize: 12,
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                            <button
+                              className="mini-action"
+                              style={{ width: 22, height: 22, fontSize: 11, color: l.locked ? 'var(--gold)' : undefined }}
+                              title={l.locked ? 'Bỏ khoá track này' : 'Khoá track này để giữ lại khi phối biến thể khác'}
+                              onClick={() => toggleLaneLock(l.id)}
+                            >
+                              {l.locked ? '🔒' : '🔓'}
+                            </button>
                             <span className="cat-dot" style={{ background: categoryColor(it?.category || '') }} />
                             <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--gold)', fontSize: 11 }}>
                               {formatTimePrecise(l.offset)}
                             </span>
                             <b>{it?.name || l.itemID}</b>
                             {it && <span className="tag-pill">{packDisplayName(it.pack)}</span>}
+                            {l.playbackRate && Math.abs(l.playbackRate - 1) > 0.005 && (
+                              <span className="tag-pill cyan">{l.playbackRate.toFixed(2)}× BPM</span>
+                            )}
+                            {l.pan && Math.abs(l.pan) > 0.04 ? (
+                              <span className="tag-pill">
+                                Pan {l.pan > 0 ? `R${Math.round(l.pan * 100)}` : `L${Math.round(-l.pan * 100)}`}
+                              </span>
+                            ) : null}
+                            {l.hpfHz ? <span className="tag-pill">HPF {l.hpfHz}Hz</span> : null}
+                            {l.reverbSend && l.reverbSend > 0.04 ? (
+                              <span className="tag-pill">Rev {Math.round(l.reverbSend * 100)}%</span>
+                            ) : null}
                           </div>
-                          <span style={{ color: 'var(--text-secondary)', fontSize: 11.5 }}>{l.note}</span>
+                          <span style={{ color: 'var(--text-secondary)', fontSize: 11.5, textAlign: 'right' }}>{l.note}</span>
                         </div>
                       );
                     })}
@@ -3139,6 +3510,18 @@ const App: React.FC = () => {
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <button
+                        className="btn btn-gold"
+                        style={{ padding: '4px 10px', fontSize: 11.5 }}
+                        title="Dùng đường cong năng lượng, Key & BPM của bài này để AI phối bản mới"
+                        onClick={() => {
+                          setUseReferenceGuide(true);
+                          setNav({ kind: 'composer' });
+                          showToast('Đã bật chế độ Bám cấu trúc bài mẫu trong AI Soạn nhạc!');
+                        }}
+                      >
+                        ✨ Soạn theo bài mẫu
+                      </button>
                       <input
                         type="range"
                         min={0}
@@ -3146,7 +3529,7 @@ const App: React.FC = () => {
                         step={0.02}
                         defaultValue={0.6}
                         onChange={(e) => audioEngine.setRefVolume(Number(e.target.value))}
-                        style={{ width: 80 }}
+                        style={{ width: 72 }}
                       />
                       <button
                         className="icon-btn"
@@ -3233,6 +3616,20 @@ const App: React.FC = () => {
                 <span className="tag-pill">{selectedItem.isOneShot ? 'One-shot' : 'Âm dài / Loop'}</span>
                 <span className="tag-pill">⏱ {formatTime(selectedItem.duration)}</span>
                 <span className="tag-pill">{(selectedItem.sampleRate / 1000).toFixed(1)} kHz</span>
+                {selectedItem.profile && (
+                  <>
+                    <span className="tag-pill cyan" title="Điểm đỉnh năng lượng thực tế đo bằng Audio Ear">
+                      Peak {selectedItem.profile.peakTime.toFixed(1)}s
+                    </span>
+                    <span className="tag-pill" title="Màu âm sắc đo bằng Audio Ear">
+                      {selectedItem.profile.brightness >= 0.58
+                        ? '✨ Sáng'
+                        : selectedItem.profile.bassWeight >= 0.5
+                        ? '🌑 Trầm ấm'
+                        : '🎼 Cân bằng'}
+                    </span>
+                  </>
+                )}
               </div>
 
               <div className="insp-wave-box">

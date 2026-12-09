@@ -192,8 +192,9 @@ function runScanInWorker(
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    const earCachePath = isSnapshot || isSelfTest ? undefined : path.join(getUserDataDir(), 'audio_ear_cache.json');
     const worker = new Worker(workerFile, {
-      workerData: { rootPath, personalRoots, extraRules },
+      workerData: { rootPath, personalRoots, extraRules, earCachePath },
     });
     activeScanWorker = worker;
 
