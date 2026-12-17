@@ -442,7 +442,7 @@ const App: React.FC = () => {
     if (isSnapshotMode) {
       const demo = buildSnapshotDemoState();
       setBoot({
-        version: '1.2.0',
+        version: '1.3.0',
         build: 12,
         githubRepo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
         dropboxLibraryUrl:
@@ -2406,7 +2406,7 @@ const App: React.FC = () => {
                 <span>🔄</span>
                 <span>Kiểm tra cập nhật…</span>
               </span>
-              <span className="nav-badge">v{boot?.version || '1.2.0'}</span>
+              <span className="nav-badge">v{boot?.version || '1.3.0'}</span>
             </button>
           </div>
         </aside>
@@ -4617,7 +4617,7 @@ const App: React.FC = () => {
             <div className="provider-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.2.0'}</div>
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.3.0'}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                     Nguồn phát hành chính thức: github.com/{boot?.githubRepo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound'}
                   </div>
