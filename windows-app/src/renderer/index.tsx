@@ -87,7 +87,10 @@ declare global {
         personalRoots: string[],
         opts?: { background?: boolean }
       ) => Promise<{ mainExists: boolean; items: SoundItem[]; superseded?: boolean; unchanged?: boolean }>;
-      trashFiles: (filePaths: string[]) => Promise<{ trashed: string[]; failed: Array<{ path: string; error: string }> }>;
+      trashFiles: (
+        filePaths: string[],
+        opts?: { permanentFallback?: boolean }
+      ) => Promise<{ trashed: string[]; failed: Array<{ path: string; error: string }> }>;
       readFileBuffer: (filePath: string) => Promise<Uint8Array>;
       chooseLibraryFolder: () => Promise<string | null>;
       choosePersonalFolders: () => Promise<string[]>;
@@ -283,6 +286,13 @@ const App: React.FC = () => {
     | { kind: 'category'; categoryID: string; categoryName: string; pack: string; itemCount: number; allPaths: string[] }
     | { kind: 'pack'; pack: string; isPersonal: boolean; itemCount: number; allPaths: string[] }
     | { kind: 'bulk'; itemIds: string[]; itemCount: number; allPaths: string[] }
+    | {
+        kind: 'forceDelete';
+        label: string;
+        failed: Array<{ path: string; error: string }>;
+        removePersonalPack?: string;
+        itemIds: string[];
+      }
     | null
   >(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -873,17 +883,26 @@ const App: React.FC = () => {
     showToast(`Đã ẩn album "${packDisplayName(pack)}" (file gốc vẫn giữ nguyên)`);
   };
 
-  const executeTrashPaths = async (pathsToDelete: string[], label: string, removePersonalPack?: string) => {
+  const executeTrashPaths = async (
+    pathsToDelete: string[],
+    label: string,
+    removePersonalPack?: string,
+    permanentFallback = false
+  ) => {
     if (pathsToDelete.length === 0) {
       setDeleteTarget(null);
       return;
     }
     setIsDeleting(true);
+    let keepModalOpen = false;
     try {
       audioEngine.evictPaths(pathsToDelete);
-      const { trashed, failed } = await window.fcxpAPI.trashFiles(pathsToDelete);
+      // Give Chromium/Windows 140ms to close any just-stopped audio preview file handle
+      await new Promise((r) => setTimeout(r, 140));
+      const { trashed, failed } = await window.fcxpAPI.trashFiles(pathsToDelete, { permanentFallback });
+      const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+
       if (trashed.length > 0) {
-        const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
         const removedSet = new Set(trashed.map(norm));
         const removedItemIds = new Set<string>();
 
@@ -917,24 +936,46 @@ const App: React.FC = () => {
           persist({ favorites: nextFavs, recents: nextRecs, stack: nextStack });
         }
 
-        if (removePersonalPack) {
+        if (removePersonalPack && failed.length === 0) {
           const baseName = (fp: string) => fp.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || fp;
           const nextPR = personalRoots.filter((p) => baseName(p) !== removePersonalPack);
           setPersonalRoots(nextPR);
           persist({ personalRoots: nextPR });
         }
 
-        if (failed.length > 0) {
-          showToast(`Đã chuyển ${trashed.length} file vào Thùng rác (${failed.length} file không xóa được)`);
+        if (failed.length === 0) {
+          showToast(
+            permanentFallback
+              ? `🗑 Đã xóa trực tiếp ${trashed.length} file (${label}) khỏi ổ đĩa`
+              : `🗑 Đã chuyển ${trashed.length} file (${label}) vào Thùng rác`
+          );
         } else {
-          showToast(`🗑 Đã chuyển ${trashed.length} file (${label}) vào Thùng rác`);
+          showToast(`Đã xử lý ${trashed.length} file · còn ${failed.length} file Thùng rác Windows từ chối`);
         }
-      } else if (failed.length > 0) {
-        showToast(`Không thể xóa file: ${failed[0].error}`);
+      }
+
+      if (failed.length > 0) {
+        if (!permanentFallback) {
+          // Find items owning the remaining failed paths so user can alternatively Hide them in 1 click
+          const failedNormSet = new Set(failed.map((f) => norm(f.path)));
+          const affectedItemIds = items
+            .filter((it) => collectItemPaths(it).some((fp) => failedNormSet.has(norm(fp))))
+            .map((it) => it.id);
+          keepModalOpen = true;
+          setDeleteTarget({
+            kind: 'forceDelete',
+            label,
+            failed,
+            removePersonalPack,
+            itemIds: affectedItemIds,
+          });
+        } else {
+          showToast(`Không thể xóa ${failed.length} file: ${failed[0].error}`);
+        }
       }
     } finally {
       setIsDeleting(false);
-      setDeleteTarget(null);
+      if (!keepModalOpen) setDeleteTarget(null);
     }
   };
 
@@ -4297,6 +4338,85 @@ const App: React.FC = () => {
                     {isDeleting
                       ? '⏳ Đang chuyển vào Thùng rác…'
                       : `🗑 Xóa toàn bộ ${deleteTarget.allPaths.length.toLocaleString('vi-VN')} file vào Thùng rác`}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {deleteTarget.kind === 'forceDelete' && (
+              <>
+                <div style={{ fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.5 }}>
+                  <b style={{ color: 'var(--gold)' }}>
+                    ⚠️ Thùng rác Windows từ chối {deleteTarget.failed.length} file
+                  </b>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 6 }}>
+                    <b>Nguyên nhân:</b> {deleteTarget.failed[0]?.error}
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: '7px 9px',
+                      borderRadius: 7,
+                      background: 'var(--bg-input)',
+                      border: '1px solid var(--border-subtle)',
+                      fontSize: 11,
+                      fontFamily: 'var(--font-mono)',
+                      color: 'var(--text-muted)',
+                      maxHeight: 84,
+                      overflowY: 'auto',
+                      wordBreak: 'break-all',
+                    }}
+                  >
+                    {deleteTarget.failed.slice(0, 6).map((f) => (
+                      <div key={f.path}>{f.path}</div>
+                    ))}
+                    {deleteTarget.failed.length > 6 && (
+                      <div>… và {deleteTarget.failed.length - 6} file khác</div>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+                  <button
+                    className="btn"
+                    disabled={isDeleting}
+                    onClick={() =>
+                      void executeTrashPaths(
+                        deleteTarget.failed.map((f) => f.path),
+                        deleteTarget.label,
+                        deleteTarget.removePersonalPack,
+                        false
+                      )
+                    }
+                  >
+                    🔄 Thử lại đưa vào Thùng rác
+                  </button>
+                  {deleteTarget.itemIds.length > 0 && (
+                    <button
+                      className="btn"
+                      disabled={isDeleting}
+                      onClick={() => {
+                        hideBulkItems(deleteTarget.itemIds);
+                        setDeleteTarget(null);
+                      }}
+                    >
+                      👁 Chỉ ẩn {deleteTarget.itemIds.length} bài khỏi app (giữ nguyên file gốc)
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-danger"
+                    disabled={isDeleting}
+                    onClick={() =>
+                      void executeTrashPaths(
+                        deleteTarget.failed.map((f) => f.path),
+                        deleteTarget.label,
+                        deleteTarget.removePersonalPack,
+                        true
+                      )
+                    }
+                  >
+                    {isDeleting
+                      ? '⏳ Đang xóa trực tiếp…'
+                      : `⚠️ Xóa trực tiếp ${deleteTarget.failed.length} file khỏi ổ đĩa (bỏ qua Thùng rác)`}
                   </button>
                 </div>
               </>

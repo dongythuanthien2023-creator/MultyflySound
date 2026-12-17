@@ -726,29 +726,112 @@ ipcMain.handle(
   }
 );
 
-ipcMain.handle('trash-files', async (_e, filePaths: string[]) => {
-  const unique = Array.from(new Set((filePaths || []).filter(Boolean).map((fp) => path.resolve(fp))));
-  const trashed: string[] = [];
-  const failed: Array<{ path: string; error: string }> = [];
+function toLongWinPath(fp: string): string {
+  if (process.platform !== 'win32') return fp;
+  const resolved = path.resolve(fp);
+  if (resolved.startsWith('\\\\?\\')) return resolved;
+  if (resolved.length < 248) return resolved;
+  if (resolved.startsWith('\\\\')) {
+    return '\\\\?\\UNC\\' + resolved.slice(2);
+  }
+  return '\\\\?\\' + resolved;
+}
 
-  for (const fp of unique) {
-    try {
-      if (!fs.existsSync(fp)) {
-        trashed.push(fp);
-        continue;
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function explainTrashError(fp: string, rawError: string): string {
+  const lc = rawError.toLowerCase();
+  if (process.platform === 'win32' && fp.length >= 250) {
+    return `Đường dẫn quá dài (${fp.length} ký tự > giới hạn 260 ký tự của Thùng rác Windows)`;
+  }
+  if (lc.includes('ebusy') || lc.includes('sharing') || lc.includes('being used')) {
+    return 'File đang được mở bởi phần mềm khác (Premiere, CapCut, Explorer…)';
+  }
+  if (lc.includes('eperm') || lc.includes('eacces') || lc.includes('access is denied')) {
+    return 'Không đủ quyền xóa file hoặc file đang bị khóa bảo vệ';
+  }
+  if (lc.includes('aborted') || lc.includes('cancelled') || lc.includes('canceled')) {
+    return 'Thùng rác Windows từ chối file này (có thể do ổ USB/exFAT không có Thùng rác, tên file đặc biệt hoặc file vừa bị khóa tạm)';
+  }
+  return rawError;
+}
+
+ipcMain.handle(
+  'trash-files',
+  async (_e, filePaths: string[], opts?: { permanentFallback?: boolean }) => {
+    const permanentFallback = !!opts?.permanentFallback;
+    const unique = Array.from(new Set((filePaths || []).filter(Boolean).map((fp) => path.resolve(fp))));
+    const trashed: string[] = [];
+    const failed: Array<{ path: string; error: string }> = [];
+
+    for (const fp of unique) {
+      const fsPath = toLongWinPath(fp);
+      try {
+        if (!fs.existsSync(fsPath)) {
+          trashed.push(fp);
+          continue;
+        }
+        // Clear Read-Only attribute (common on ZIP/macOS SFX packs)
+        await fs.promises.chmod(fsPath, 0o666).catch(() => {});
+
+        let done = false;
+        let lastErr = '';
+
+        if (!permanentFallback) {
+          // Retry up to 3 times with short backoff so Windows releases any just-closed audio preview handle
+          const delays = [0, 160, 340];
+          for (let attempt = 0; attempt < delays.length; attempt++) {
+            if (delays[attempt] > 0) await sleepMs(delays[attempt]);
+            try {
+              await shell.trashItem(fp);
+              done = true;
+              break;
+            } catch (err) {
+              lastErr = (err as Error)?.message || String(err);
+              // Long path (> 255 chars) won't succeed in shell.trashItem on retries; bail immediately so user sees fallback
+              if (process.platform === 'win32' && fp.length >= 255) break;
+            }
+          }
+        }
+
+        if (!done && permanentFallback) {
+          const delays = [0, 180, 380];
+          for (let attempt = 0; attempt < delays.length; attempt++) {
+            if (delays[attempt] > 0) await sleepMs(delays[attempt]);
+            try {
+              await fs.promises.chmod(fsPath, 0o666).catch(() => {});
+              await fs.promises.unlink(fsPath);
+              done = true;
+              break;
+            } catch (err) {
+              const code = (err as NodeJS.ErrnoException)?.code;
+              if (code === 'ENOENT') {
+                done = true;
+                break;
+              }
+              lastErr = (err as Error)?.message || String(err);
+            }
+          }
+        }
+
+        if (done) {
+          trashed.push(fp);
+        } else {
+          failed.push({ path: fp, error: explainTrashError(fp, lastErr || 'Operation was aborted') });
+        }
+      } catch (err) {
+        failed.push({ path: fp, error: explainTrashError(fp, (err as Error)?.message || String(err)) });
       }
-      await shell.trashItem(fp);
-      trashed.push(fp);
-    } catch (err) {
-      failed.push({ path: fp, error: (err as Error)?.message || String(err) });
     }
-  }
 
-  if (trashed.length > 0) {
-    await pruneLibraryCachePaths(trashed);
+    if (trashed.length > 0) {
+      await pruneLibraryCachePaths(trashed);
+    }
+    return { trashed, failed };
   }
-  return { trashed, failed };
-});
+);
 
 ipcMain.handle('read-file-buffer', async (_e, filePath: string) => {
   const buf = await fs.promises.readFile(filePath);

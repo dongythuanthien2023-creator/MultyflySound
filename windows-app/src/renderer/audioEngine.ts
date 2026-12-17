@@ -314,19 +314,29 @@ class BrowserAudioEngine {
   }
 
   evictPaths(filePaths: string[]): void {
-    const set = new Set(filePaths);
-    for (const fp of filePaths) {
-      this.bufferCache.delete(fp);
-      this.inFlightDecodes.delete(fp);
+    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+    const normSet = new Set(filePaths.map(norm));
+    for (const fp of Array.from(this.bufferCache.keys())) {
+      if (normSet.has(norm(fp))) this.bufferCache.delete(fp);
+    }
+    for (const fp of Array.from(this.inFlightDecodes.keys())) {
+      if (normSet.has(norm(fp))) this.inFlightDecodes.delete(fp);
     }
     for (const key of Array.from(this.peaksCache.keys())) {
       const fp = key.split('|')[0];
-      if (set.has(fp)) this.peaksCache.delete(key);
+      if (normSet.has(norm(fp))) this.peaksCache.delete(key);
     }
-    if (this.previewPath && set.has(this.previewPath)) {
+    // Also remove any queued peak-extraction jobs targeting these files so no new file reads start
+    for (let i = this.peakQueue.length - 1; i >= 0; i--) {
+      if (normSet.has(norm(this.peakQueue[i].filePath))) {
+        const [job] = this.peakQueue.splice(i, 1);
+        job.resolve([]);
+      }
+    }
+    if (this.previewPath && normSet.has(norm(this.previewPath))) {
       this.stopPreview();
     }
-    if (this.refPath && set.has(this.refPath)) {
+    if (this.refPath && normSet.has(norm(this.refPath))) {
       this.clearReference();
     }
   }

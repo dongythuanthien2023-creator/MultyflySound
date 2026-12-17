@@ -12,7 +12,8 @@ const api = {
     ipcRenderer.invoke('get-cached-library', rootPath, personalRoots),
   scanLibraries: (rootPath: string, personalRoots: string[], opts?: { background?: boolean }) =>
     ipcRenderer.invoke('scan-libraries', rootPath, personalRoots, opts),
-  trashFiles: (filePaths: string[]) => ipcRenderer.invoke('trash-files', filePaths),
+  trashFiles: (filePaths: string[], opts?: { permanentFallback?: boolean }) =>
+    ipcRenderer.invoke('trash-files', filePaths, opts),
   readFileBuffer: (filePath: string): Promise<Uint8Array> => ipcRenderer.invoke('read-file-buffer', filePath),
   chooseLibraryFolder: () => ipcRenderer.invoke('choose-library-folder'),
   choosePersonalFolders: () => ipcRenderer.invoke('choose-personal-folders'),
