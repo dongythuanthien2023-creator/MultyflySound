@@ -118,6 +118,10 @@ export interface SoundItem {
   duration: number;
   sampleRate: number;
   profile?: AudioProfile;
+  /** True when the SFX/sound contains human voice, speech, vocals, crowd, laugh, breath, etc. */
+  hasHumanVoice?: boolean;
+  /** Vietnamese human-voice subtype label (e.g., 'Giọng nói / Thoại', 'Đám đông / Khán giả') */
+  voiceKind?: string;
 }
 
 export interface ResolvedSound {

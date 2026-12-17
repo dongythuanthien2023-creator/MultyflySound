@@ -85,25 +85,54 @@ function getLibraryCachePath(): string {
   return path.join(getUserDataDir(), 'library_index_cache.json');
 }
 
+function getFileMetaCachePath(): string {
+  return path.join(getUserDataDir(), 'file_meta_cache.json');
+}
+
 interface LibraryCacheFile {
   schemaVersion: number;
   rootPath: string;
   personalRoots: string[];
   mainExists: boolean;
   items: SoundItem[];
+  fingerprint?: string;
   savedAt: number;
 }
+
+function computeLibraryFingerprint(mainExists: boolean, items: SoundItem[]): string {
+  let variantTotal = 0;
+  let durSum = 0;
+  let profileCount = 0;
+  let voiceCount = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    variantTotal += Object.keys(it.variants || {}).length;
+    durSum += Math.round((it.duration || 0) * 10);
+    if (it.profile) profileCount++;
+    if (it.hasHumanVoice) voiceCount++;
+  }
+  const firstId = items[0]?.id || '';
+  const midId = items[Math.floor(items.length / 2)]?.id || '';
+  const lastId = items[items.length - 1]?.id || '';
+  return `${mainExists ? 1 : 0}|${items.length}|${variantTotal}|${durSum}|${profileCount}|${voiceCount}|${firstId}|${midId}|${lastId}`;
+}
+
+let lastCachedFingerprint = '';
 
 function normalizeRootList(list: string[]): string[] {
   return (list || []).map((p) => path.resolve(p).toLowerCase()).sort();
 }
 
-function loadLibraryCache(rootPath: string, personalRoots: string[]): { hit: boolean; mainExists: boolean; items: SoundItem[] } {
+async function loadLibraryCache(
+  rootPath: string,
+  personalRoots: string[]
+): Promise<{ hit: boolean; mainExists: boolean; items: SoundItem[]; fingerprint?: string }> {
   if (isSnapshot || isSelfTest) return { hit: false, mainExists: false, items: [] };
   try {
     const p = getLibraryCachePath();
     if (!fs.existsSync(p)) return { hit: false, mainExists: false, items: [] };
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as LibraryCacheFile;
+    const raw = await fs.promises.readFile(p, 'utf8');
+    const parsed = JSON.parse(raw) as LibraryCacheFile;
     if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.items)) {
       return { hit: false, mainExists: false, items: [] };
     }
@@ -114,21 +143,32 @@ function loadLibraryCache(rootPath: string, personalRoots: string[]): { hit: boo
     if (!sameRoot || !samePersonal) {
       return { hit: false, mainExists: false, items: [] };
     }
-    return { hit: true, mainExists: !!parsed.mainExists, items: parsed.items };
+    const fp = parsed.fingerprint || computeLibraryFingerprint(!!parsed.mainExists, parsed.items);
+    lastCachedFingerprint = fp;
+    return { hit: true, mainExists: !!parsed.mainExists, items: parsed.items, fingerprint: fp };
   } catch {
     return { hit: false, mainExists: false, items: [] };
   }
 }
 
-async function saveLibraryCache(rootPath: string, personalRoots: string[], mainExists: boolean, items: SoundItem[]): Promise<void> {
+async function saveLibraryCache(
+  rootPath: string,
+  personalRoots: string[],
+  mainExists: boolean,
+  items: SoundItem[],
+  fingerprint?: string
+): Promise<void> {
   if (isSnapshot || isSelfTest) return;
   try {
+    const fp = fingerprint || computeLibraryFingerprint(mainExists, items);
+    lastCachedFingerprint = fp;
     const payload: LibraryCacheFile = {
       schemaVersion: 1,
       rootPath,
       personalRoots,
       mainExists,
       items,
+      fingerprint: fp,
       savedAt: Date.now(),
     };
     await fs.promises.writeFile(getLibraryCachePath(), JSON.stringify(payload), 'utf8');
@@ -157,6 +197,8 @@ async function pruneLibraryCachePaths(trashedPaths: string[]): Promise<void> {
       }
     }
     parsed.items = nextItems;
+    parsed.fingerprint = computeLibraryFingerprint(!!parsed.mainExists, nextItems);
+    lastCachedFingerprint = parsed.fingerprint;
     parsed.savedAt = Date.now();
     await fs.promises.writeFile(p, JSON.stringify(parsed), 'utf8');
   } catch {}
@@ -168,7 +210,8 @@ let scanGeneration = 0;
 function runScanInWorker(
   rootPath: string,
   personalRoots: string[],
-  extraRules?: RemoteSFXRule[]
+  extraRules?: RemoteSFXRule[],
+  earBudget = 24
 ): Promise<{ mainExists: boolean; items: SoundItem[]; superseded?: boolean }> {
   const myGen = ++scanGeneration;
   if (activeScanWorker) {
@@ -193,8 +236,9 @@ function runScanInWorker(
   return new Promise((resolve, reject) => {
     let settled = false;
     const earCachePath = isSnapshot || isSelfTest ? undefined : path.join(getUserDataDir(), 'audio_ear_cache.json');
+    const metaCachePath = isSnapshot || isSelfTest ? undefined : getFileMetaCachePath();
     const worker = new Worker(workerFile, {
-      workerData: { rootPath, personalRoots, extraRules, earCachePath },
+      workerData: { rootPath, personalRoots, extraRules, earCachePath, metaCachePath, earBudget },
     });
     activeScanWorker = worker;
 
@@ -659,18 +703,28 @@ ipcMain.handle('set-secret', (_e, provider: string, value: string) => {
 ipcMain.handle('read-clipboard', () => clipboard.readText());
 ipcMain.handle('write-clipboard', (_e, text: string) => clipboard.writeText(text));
 
-ipcMain.handle('get-cached-library', (_e, rootPath: string, personalRoots: string[]) => {
+ipcMain.handle('get-cached-library', async (_e, rootPath: string, personalRoots: string[]) => {
   return loadLibraryCache(rootPath, personalRoots);
 });
 
-ipcMain.handle('scan-libraries', async (_e, rootPath: string, personalRoots: string[]) => {
-  const rc = loadRemoteConfig();
-  const res = await runScanInWorker(rootPath, personalRoots, rc.extra_sfx_rules);
-  if (!res.superseded) {
-    void saveLibraryCache(rootPath, personalRoots, res.mainExists, res.items);
+ipcMain.handle(
+  'scan-libraries',
+  async (_e, rootPath: string, personalRoots: string[], opts?: { background?: boolean }) => {
+    const rc = loadRemoteConfig();
+    const isBg = !!opts?.background;
+    // Keep background boot scans featherweight (16 WAVs max) vs explicit user rescans (48 WAVs)
+    const res = await runScanInWorker(rootPath, personalRoots, rc.extra_sfx_rules, isBg ? 16 : 48);
+    if (!res.superseded) {
+      const fp = computeLibraryFingerprint(res.mainExists, res.items);
+      if (isBg && lastCachedFingerprint && fp === lastCachedFingerprint) {
+        // Nothing changed on disk: skip IPC transfer of huge item array + skip rewriting JSON cache!
+        return { mainExists: res.mainExists, items: [], unchanged: true };
+      }
+      void saveLibraryCache(rootPath, personalRoots, res.mainExists, res.items, fp);
+    }
+    return res;
   }
-  return res;
-});
+);
 
 ipcMain.handle('trash-files', async (_e, filePaths: string[]) => {
   const unique = Array.from(new Set((filePaths || []).filter(Boolean).map((fp) => path.resolve(fp))));

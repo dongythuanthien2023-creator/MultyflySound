@@ -12,7 +12,8 @@ const entryCode = `
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { scanLibrary, scanPersonalFolder } from './src/core/scanner';
+import { FileMetaCache, ScanCacheStats, scanLibrary, scanPersonalFolder } from './src/core/scanner';
+import { detectHumanVoice } from './src/core/voiceFilter';
 import { analyzeWavBuffer } from './src/core/audioEar';
 import { analyzeMonoSamples } from './src/core/keyDetector';
 import { composeOfflineMusic, composeOfflineVideoSFX, harmonicTierOf, normalizeDeepSeekKey, normalizeOpenAIKey } from './src/core/composer';
@@ -62,12 +63,59 @@ try {
   writeTestWav(path.join(userDir, 'Fast Cinematic Whoosh.wav'), 330, 1.5);
   writeTestWav(path.join(userDir, 'Suspense Tension Riser.wav'), 240, 3.0);
   writeTestWav(path.join(userDir, 'Dark Piano Loop Am 120bpm.wav'), 220, 6.0);
+  writeTestWav(path.join(userDir, 'Crowd Cheering Laughing.wav'), 440, 2.0);
 
-  const mainItems = scanLibrary(path.join(tmpRoot, 'MainLib'));
-  const personalItems = scanPersonalFolder(userDir);
+  const metaCache: FileMetaCache = {};
+  const stats1: ScanCacheStats = { hits: 0, misses: 0 };
+  const mainItems = scanLibrary(path.join(tmpRoot, 'MainLib'), metaCache, stats1);
+  const personalItems = scanPersonalFolder(userDir, undefined, metaCache, stats1);
   if (mainItems.length !== 2) throw new Error('Expected 2 main items, got ' + mainItems.length);
-  if (personalItems.length !== 3) throw new Error('Expected 3 personal items, got ' + personalItems.length);
-  console.log('✓ [1/6] Multi-pack & Personal Folder Scanner OK:', mainItems.length, '+', personalItems.length);
+  if (personalItems.length !== 4) throw new Error('Expected 4 personal items, got ' + personalItems.length);
+  if (stats1.misses < 6) throw new Error('Expected cold scan misses >= 6, got ' + stats1.misses);
+
+  // Second scan with metaCache should have 0 disk header misses!
+  const stats2: ScanCacheStats = { hits: 0, misses: 0 };
+  const mainItems2 = scanLibrary(path.join(tmpRoot, 'MainLib'), metaCache, stats2);
+  const personalItems2 = scanPersonalFolder(userDir, undefined, metaCache, stats2);
+  if (stats2.misses !== 0 || stats2.hits < 6) {
+    throw new Error('Expected 100% metaCache hits on second scan, got hits=' + stats2.hits + ' misses=' + stats2.misses);
+  }
+  if (mainItems2.length !== mainItems.length || personalItems2.length !== personalItems.length) {
+    throw new Error('Cached scan count mismatch!');
+  }
+
+  // Verify Human Voice SFX Classifier (EN + VI + CN + zero false positives!)
+  const vocalItem = personalItems.find((x) => x.name.includes('Crowd'));
+  if (!vocalItem || !vocalItem.hasHumanVoice) throw new Error('Crowd Cheering Laughing should be tagged hasHumanVoice=true');
+  const whooshItem = personalItems.find((x) => x.name.includes('Whoosh'));
+  if (!whooshItem || whooshItem.hasHumanVoice) throw new Error('Fast Cinematic Whoosh should NOT be tagged hasHumanVoice');
+  const positiveVoices = [
+    'Female Laughing Loud',
+    'Whispered Ghost Voice',
+    'Epic Choir Pad',
+    'Tiếng người nói chuyện',
+    'Đám đông hò reo',
+    'Em bé khóc',
+    '人群欢呼声',
+    '女声尖叫',
+  ];
+  for (const s of positiveVoices) {
+    if (!detectHumanVoice(s).hasVoice) throw new Error('Expected human voice match for: ' + s);
+  }
+  const negativeVoices = [
+    'Dark Pad',
+    'Big Hit',
+    'Romance Piano (No Drums)',
+    'Command Center Drone',
+    'Alto Sax Solo',
+    'Bird Call Morning',
+    'Wind Howl Ambience',
+    'Train Whistle',
+  ];
+  for (const s of negativeVoices) {
+    if (detectHumanVoice(s).hasVoice) throw new Error('Unexpected false positive voice match for: ' + s);
+  }
+  console.log('✓ [1/6] Single-Pass Scanner + Incremental MetaCache + Human-Voice Filter OK:', mainItems.length, '+', personalItems.length);
 
   const sr = 11025;
   const mono = new Float32Array(sr * 5);

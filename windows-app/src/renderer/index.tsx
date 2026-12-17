@@ -46,6 +46,7 @@ import {
   soundRoleOf,
 } from '../core/composer';
 import { CHORD_PROGRESSIONS } from '../core/musicRules';
+import { classifySoundVoice } from '../core/voiceFilter';
 import { buildFCPXML, FCPXMLClip } from '../core/fcpxml';
 import { analyzeVideoFile, audioEngine, filePathToMediaUrl, MixLaneSpec, MixRoleCategory } from './audioEngine';
 import { buildSnapshotDemoState } from './demoSnapshot';
@@ -83,8 +84,9 @@ declare global {
       ) => Promise<{ hit: boolean; mainExists: boolean; items: SoundItem[] }>;
       scanLibraries: (
         rootPath: string,
-        personalRoots: string[]
-      ) => Promise<{ mainExists: boolean; items: SoundItem[]; superseded?: boolean }>;
+        personalRoots: string[],
+        opts?: { background?: boolean }
+      ) => Promise<{ mainExists: boolean; items: SoundItem[]; superseded?: boolean; unchanged?: boolean }>;
       trashFiles: (filePaths: string[]) => Promise<{ trashed: string[]; failed: Array<{ path: string; error: string }> }>;
       readFileBuffer: (filePath: string) => Promise<Uint8Array>;
       chooseLibraryFolder: () => Promise<string | null>;
@@ -123,6 +125,7 @@ type NavView =
   | { kind: 'all' }
   | { kind: 'favorites' }
   | { kind: 'recents' }
+  | { kind: 'vocals' }
   | { kind: 'category'; categoryID: string }
   | { kind: 'pack'; pack: string };
 
@@ -137,6 +140,40 @@ const BUILTIN_PRESETS = [
 const OPENAI_MODELS = ['gpt-5-mini', 'gpt-5', 'gpt-4.1-mini', 'gpt-4.1', 'gpt-4o', 'o4-mini'];
 const DEEPSEEK_MODELS = ['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner'];
 const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'];
+
+// ================= SHARED INTERSECTION OBSERVER (1 observer for all rows) =================
+const waveformObserverCallbacks = new WeakMap<Element, () => void>();
+let sharedWaveformObserver: IntersectionObserver | null = null;
+
+function observeWaveformVisibility(el: Element, onVisible: () => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    onVisible();
+    return () => {};
+  }
+  if (!sharedWaveformObserver) {
+    sharedWaveformObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const cb = waveformObserverCallbacks.get(entry.target);
+            if (cb) {
+              waveformObserverCallbacks.delete(entry.target);
+              sharedWaveformObserver?.unobserve(entry.target);
+              cb();
+            }
+          }
+        }
+      },
+      { rootMargin: '160px 0px' }
+    );
+  }
+  waveformObserverCallbacks.set(el, onVisible);
+  sharedWaveformObserver.observe(el);
+  return () => {
+    waveformObserverCallbacks.delete(el);
+    sharedWaveformObserver?.unobserve(el);
+  };
+}
 
 // ================= WAVEFORM CANVAS COMPONENT =================
 const WaveformCanvas: React.FC<{
@@ -157,21 +194,11 @@ const WaveformCanvas: React.FC<{
       return;
     }
     const el = canvasRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
+    if (!el) {
       setIsVisible(true);
       return;
     }
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setIsVisible(true);
-          obs.disconnect();
-        }
-      },
-      { rootMargin: '140px 0px' }
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
+    return observeWaveformVisibility(el, () => setIsVisible(true));
   }, [filePath, synthetic]);
 
   useEffect(() => {
@@ -255,6 +282,7 @@ const App: React.FC = () => {
     | { kind: 'item'; item: SoundItem; currentPath: string; currentRoot: number | null; allPaths: string[] }
     | { kind: 'category'; categoryID: string; categoryName: string; pack: string; itemCount: number; allPaths: string[] }
     | { kind: 'pack'; pack: string; isPersonal: boolean; itemCount: number; allPaths: string[] }
+    | { kind: 'bulk'; itemIds: string[]; itemCount: number; allPaths: string[] }
     | null
   >(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -277,8 +305,12 @@ const App: React.FC = () => {
   );
   const [search, setSearch] = useState<string>('');
   const [tonalityFilter, setTonalityFilter] = useState<'all' | 'major' | 'minor' | 'any'>('all');
+  const [voiceFilter, setVoiceFilter] = useState<'all' | 'only' | 'hide'>('all');
   const [bpmFilter, setBpmFilter] = useState<string>('all');
   const [sortMode, setSortMode] = useState<'default' | 'name' | 'short' | 'long'>('default');
+  const [visibleLimit, setVisibleLimit] = useState<number>(80);
+  const [bulkSelectMode, setBulkSelectMode] = useState<boolean>(false);
+  const [selectedBulkIds, setSelectedBulkIds] = useState<Set<string>>(() => new Set());
   const [showInspector, setShowInspector] = useState<boolean>(true);
 
   // Musical Project State
@@ -479,7 +511,7 @@ const App: React.FC = () => {
       if (typeof s.videoSFXDensity === 'string') setVideoSFXDensity(s.videoSFXDensity as VideoSFXDensity);
       if (Array.isArray(s.stack)) setStack(s.stack as StackLane[]);
 
-      // Instant Boot: show cached library immediately (< 50ms), then refresh silently in background Worker Thread
+      // Instant Boot: show cached library immediately (< 50ms), then refresh lazily in background Worker Thread
       let hadCache = false;
       try {
         const cached = await window.fcxpAPI.getCachedLibrary(rp, prs);
@@ -492,21 +524,35 @@ const App: React.FC = () => {
         }
       } catch {}
 
-      setIsScanning(true);
-      const scan = await window.fcxpAPI.scanLibraries(rp, prs);
-      if (!scan.superseded) {
-        setMainExists(scan.mainExists);
-        setItems(scan.items);
-        if (scan.items.length > 0) {
-          if (!hadCache) {
-            setSelectedID(scan.items[0].id);
-            setNav({ kind: 'all' });
+      const runBootScan = async () => {
+        setIsScanning(true);
+        try {
+          const scan = await window.fcxpAPI.scanLibraries(rp, prs, { background: hadCache });
+          if (!scan.superseded && !scan.unchanged) {
+            setMainExists(scan.mainExists);
+            setItems(scan.items);
+            if (scan.items.length > 0) {
+              if (!hadCache) {
+                setSelectedID(scan.items[0].id);
+                setNav({ kind: 'all' });
+              }
+            } else {
+              setNav({ kind: 'setup' });
+            }
           }
-        } else {
-          setNav({ kind: 'setup' });
+        } finally {
+          setIsScanning(false);
         }
+      };
+
+      if (hadCache) {
+        // Let initial UI paint and first click preview stay 100% responsive before incremental background check
+        setTimeout(() => {
+          void runBootScan();
+        }, 1200);
+      } else {
+        await runBootScan();
       }
-      setIsScanning(false);
 
       // Background silent remote_config + OTA check
       window.fcxpAPI
@@ -546,23 +592,35 @@ const App: React.FC = () => {
     [selectedID, items]
   );
 
-  // Derived Collections
+  // Derived Collections (O(1) Set lookups for huge libraries)
   const itemsById = useMemo(() => {
     const m = new Map<string, SoundItem>();
     for (const it of items) m.set(it.id, it);
     return m;
   }, [items]);
 
+  const hiddenPackSet = useMemo(() => new Set(hiddenPacks), [hiddenPacks]);
+  const hiddenCategorySet = useMemo(() => new Set(hiddenCategories), [hiddenCategories]);
+  const hiddenItemSet = useMemo(() => new Set(hiddenItems), [hiddenItems]);
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
+
   const visibleItems = useMemo(
     () =>
       items.filter(
-        (i) =>
-          !hiddenPacks.includes(i.pack) &&
-          !hiddenCategories.includes(i.categoryID) &&
-          !hiddenItems.includes(i.id)
+        (i) => !hiddenPackSet.has(i.pack) && !hiddenCategorySet.has(i.categoryID) && !hiddenItemSet.has(i.id)
       ),
-    [items, hiddenPacks, hiddenCategories, hiddenItems]
+    [items, hiddenPackSet, hiddenCategorySet, hiddenItemSet]
   );
+
+  // Instant Human-Voice SFX Index (uses pre-tagged scanner field or zero-I/O fallback for legacy caches)
+  const voiceInfoMap = useMemo(() => {
+    const m = new Map<string, { hasVoice: boolean; voiceKind?: string }>();
+    for (const it of visibleItems) {
+      const info = classifySoundVoice(it);
+      if (info.hasVoice) m.set(it.id, info);
+    }
+    return m;
+  }, [visibleItems]);
 
   const totalTonalFiles = useMemo(
     () => items.reduce((acc, it) => acc + Math.max(1, Object.keys(it.variants).length), 0),
@@ -598,28 +656,35 @@ const App: React.FC = () => {
     }));
   }, [visibleItems]);
 
-  const allPackNames = useMemo(() => Array.from(new Set(items.map((i) => i.pack))), [items]);
+  const allPackNames = useMemo(() => Array.from(new Set(visibleItems.map((i) => i.pack))), [visibleItems]);
 
   const composePool = useMemo(() => {
     if (composeSourceMode === 'addedOnly') {
-      const added = items.filter((i) => i.id.startsWith('my:'));
-      return added.length > 0 ? added : items;
+      const added = visibleItems.filter((i) => i.id.startsWith('my:'));
+      return added.length > 0 ? added : visibleItems;
     }
     if (composeSourceMode === 'customPacks') {
-      const filtered = items.filter((i) => !composeDisabledPacks.includes(i.pack));
-      return filtered.length > 0 ? filtered : items;
+      const disabledSet = new Set(composeDisabledPacks);
+      const filtered = visibleItems.filter((i) => !disabledSet.has(i.pack));
+      return filtered.length > 0 ? filtered : visibleItems;
     }
-    return items;
-  }, [items, composeSourceMode, composeDisabledPacks]);
+    return visibleItems;
+  }, [visibleItems, composeSourceMode, composeDisabledPacks]);
 
   const filteredSounds = useMemo(() => {
     let base = visibleItems;
-    if (nav.kind === 'favorites') base = base.filter((i) => favorites.includes(i.id));
+    if (nav.kind === 'favorites') base = base.filter((i) => favoriteSet.has(i.id));
+    else if (nav.kind === 'vocals') base = base.filter((i) => voiceInfoMap.has(i.id));
     else if (nav.kind === 'recents') {
       const idxMap = new Map(recents.map((id, idx) => [id, idx]));
       base = base.filter((i) => idxMap.has(i.id)).sort((a, b) => (idxMap.get(a.id) ?? 0) - (idxMap.get(b.id) ?? 0));
     } else if (nav.kind === 'category') base = base.filter((i) => i.categoryID === nav.categoryID);
     else if (nav.kind === 'pack') base = base.filter((i) => i.pack === nav.pack);
+
+    if (nav.kind !== 'vocals') {
+      if (voiceFilter === 'only') base = base.filter((i) => voiceInfoMap.has(i.id));
+      else if (voiceFilter === 'hide') base = base.filter((i) => !voiceInfoMap.has(i.id));
+    }
 
     if (tonalityFilter === 'major') base = base.filter((i) => i.tonality === 'major' || i.tonality === 'both' || i.tonality === 'unspecified');
     else if (tonalityFilter === 'minor') base = base.filter((i) => i.tonality === 'minor' || i.tonality === 'both' || i.tonality === 'unspecified');
@@ -636,7 +701,8 @@ const App: React.FC = () => {
           i.name.toLowerCase().includes(q) ||
           i.category.toLowerCase().includes(q) ||
           i.pack.toLowerCase().includes(q) ||
-          (i.subcategory && i.subcategory.toLowerCase().includes(q))
+          (i.subcategory && i.subcategory.toLowerCase().includes(q)) ||
+          (voiceInfoMap.get(i.id)?.voiceKind?.toLowerCase().includes(q) ?? false)
       );
     }
 
@@ -645,7 +711,12 @@ const App: React.FC = () => {
     else if (sortMode === 'long') base = [...base].sort((a, b) => b.duration - a.duration);
 
     return base;
-  }, [visibleItems, nav, tonalityFilter, bpmFilter, search, sortMode, favorites, recents]);
+  }, [visibleItems, nav, voiceFilter, voiceInfoMap, tonalityFilter, bpmFilter, search, sortMode, favoriteSet, recents]);
+
+  // Reset progressive render window whenever filter/view changes so switching stays instant
+  useEffect(() => {
+    setVisibleLimit(80);
+  }, [nav, voiceFilter, tonalityFilter, bpmFilter, search, sortMode]);
 
   const selectedItem = useMemo(
     () => (selectedID ? itemsById.get(selectedID) || null : filteredSounds[0] || null),
@@ -752,6 +823,37 @@ const App: React.FC = () => {
     persist({ hiddenItems: next });
     if (selectedID === id) setSelectedID(null);
     showToast(`Đã ẩn "${name}" khỏi danh sách (file gốc vẫn giữ nguyên)`);
+  };
+
+  const hideBulkItems = (ids: string[]) => {
+    if (ids.length === 0) return;
+    const next = Array.from(new Set([...hiddenItems, ...ids]));
+    setHiddenItems(next);
+    persist({ hiddenItems: next });
+    if (selectedID && ids.includes(selectedID)) setSelectedID(null);
+    setSelectedBulkIds(new Set());
+    showToast(`Đã ẩn ${ids.length} SFX khỏi thư viện & AI Soạn nhạc (file gốc vẫn giữ nguyên)`);
+  };
+
+  const openBulkDeleteModal = (ids: string[]) => {
+    const targets = ids.map((id) => itemsById.get(id)).filter((x): x is SoundItem => !!x);
+    if (targets.length === 0) return;
+    const allPaths = Array.from(new Set(targets.flatMap(collectItemPaths)));
+    setDeleteTarget({
+      kind: 'bulk',
+      itemIds: targets.map((t) => t.id),
+      itemCount: targets.length,
+      allPaths,
+    });
+  };
+
+  const toggleBulkItem = (id: string) => {
+    setSelectedBulkIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   const hideSingleCategory = (categoryID: string, categoryName: string) => {
@@ -1917,6 +2019,18 @@ const App: React.FC = () => {
             <div className="nav-section">
               <div className="nav-header">
                 <span>Thư viện</span>
+                <button
+                  className="nav-header-btn"
+                  title="Quét lại thư viện từ ổ đĩa (cập nhật file mới thêm)"
+                  disabled={isScanning}
+                  onClick={async () => {
+                    showToast('Đang quét lại thư viện…');
+                    const scanned = await rescanAll(rootPath, personalRoots);
+                    showToast(`✓ Đã cập nhật ${scanned.length.toLocaleString('vi-VN')} bộ âm thanh`);
+                  }}
+                >
+                  {isScanning ? '⏳' : '🔄'}
+                </button>
               </div>
               <button
                 className={`nav-item ${nav.kind === 'all' ? 'active' : ''}`}
@@ -1927,6 +2041,20 @@ const App: React.FC = () => {
                   <span className="nav-item-label">Tất cả âm thanh</span>
                 </span>
                 <span className="nav-badge">{visibleTonalFiles.toLocaleString('vi-VN')}</span>
+              </button>
+              <button
+                className={`nav-item ${nav.kind === 'vocals' ? 'active' : ''}`}
+                title="Lọc riêng các SFX có giọng nói, tiếng người, cười/khóc/hét, đám đông, hợp xướng để dễ nghe thử và sàng lọc"
+                onClick={() => {
+                  setNav({ kind: 'vocals' });
+                  setVoiceFilter('all');
+                }}
+              >
+                <span className="nav-item-left">
+                  <span>🗣️</span>
+                  <span className="nav-item-label">Tiếng người / Vocal</span>
+                </span>
+                <span className="nav-badge voice">{voiceInfoMap.size.toLocaleString('vi-VN')}</span>
               </button>
               <button
                 className={`nav-item ${nav.kind === 'favorites' ? 'active' : ''}`}
@@ -3252,7 +3380,7 @@ const App: React.FC = () => {
           {nav.kind === 'stack' && renderTimelineDock(false)}
 
           {/* 5. 12-KEY SOUND LIBRARY BROWSER VIEW */}
-          {(nav.kind === 'all' || nav.kind === 'favorites' || nav.kind === 'recents' || nav.kind === 'category' || nav.kind === 'pack') && (
+          {(nav.kind === 'all' || nav.kind === 'vocals' || nav.kind === 'favorites' || nav.kind === 'recents' || nav.kind === 'category' || nav.kind === 'pack') && (
             <>
               {/* Top 12-Key Harmonic Bar */}
               <div className="key-bar">
@@ -3337,7 +3465,9 @@ const App: React.FC = () => {
               <div className="filter-bar">
                 <div className="filter-title">
                   <h2>
-                    {nav.kind === 'favorites'
+                    {nav.kind === 'vocals'
+                      ? '🗣️ SFX Tiếng người / Vocal'
+                      : nav.kind === 'favorites'
                       ? 'Yêu thích'
                       : nav.kind === 'recents'
                       ? 'Nghe gần đây'
@@ -3349,11 +3479,29 @@ const App: React.FC = () => {
                     {filteredSounds
                       .reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0)
                       .toLocaleString('vi-VN')}{' '}
-                    file SFX các tone ({filteredSounds.length} bộ âm)
+                    file SFX ({filteredSounds.length.toLocaleString('vi-VN')} bộ âm)
                   </span>
                 </div>
 
                 <div className="filter-controls">
+                  {nav.kind !== 'vocals' && (
+                    <select
+                      className="select-pill"
+                      value={voiceFilter}
+                      title="Lọc nhanh SFX có giọng nói, tiếng người, đám đông, cười/khóc/hét, hợp xướng"
+                      style={
+                        voiceFilter !== 'all'
+                          ? { borderColor: 'rgba(177, 140, 255, 0.55)', color: '#d6c2ff' }
+                          : undefined
+                      }
+                      onChange={(e) => setVoiceFilter(e.target.value as 'all' | 'only' | 'hide')}
+                    >
+                      <option value="all">🗣️ Tiếng người: Tất cả</option>
+                      <option value="only">🗣️ Chỉ SFX tiếng người ({voiceInfoMap.size})</option>
+                      <option value="hide">🔇 Ẩn SFX tiếng người</option>
+                    </select>
+                  )}
+
                   <div className="seg-group">
                     {(
                       [
@@ -3390,24 +3538,109 @@ const App: React.FC = () => {
                     <option value="short">Ngắn → Dài</option>
                     <option value="long">Dài → Ngắn</option>
                   </select>
+
+                  <button
+                    className="btn"
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: 11.5,
+                      borderColor: bulkSelectMode ? 'var(--gold-border)' : undefined,
+                      color: bulkSelectMode ? 'var(--gold-bright)' : undefined,
+                    }}
+                    title="Bật chọn nhiều bài cùng lúc để ẩn hoặc xóa hàng loạt SFX không cần thiết"
+                    onClick={() => {
+                      setBulkSelectMode((v) => {
+                        if (v) setSelectedBulkIds(new Set());
+                        return !v;
+                      });
+                    }}
+                  >
+                    {bulkSelectMode ? '✓ Đang chọn lọc' : '☑ Chọn lọc nhiều'}
+                  </button>
                 </div>
               </div>
 
-              {/* Sound Rows List (capped to 250 visible rows for instant 60fps rendering) */}
-              <div className="sound-list">
-                {filteredSounds.slice(0, 250).map((it) => {
+              {/* Bulk Cleanup Bar (shown when bulk select mode is active) */}
+              {bulkSelectMode && (
+                <div className="bulk-action-bar">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <b style={{ color: 'var(--gold-bright)' }}>
+                      Đã chọn {selectedBulkIds.size.toLocaleString('vi-VN')} bộ âm
+                    </b>
+                    <button
+                      className="btn"
+                      style={{ padding: '3px 9px', fontSize: 11.5 }}
+                      onClick={() => setSelectedBulkIds(new Set(filteredSounds.map((i) => i.id)))}
+                    >
+                      Chọn tất cả đang lọc ({filteredSounds.length.toLocaleString('vi-VN')})
+                    </button>
+                    {selectedBulkIds.size > 0 && (
+                      <button
+                        className="btn"
+                        style={{ padding: '3px 9px', fontSize: 11.5 }}
+                        onClick={() => setSelectedBulkIds(new Set())}
+                      >
+                        Bỏ chọn
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      className="btn"
+                      style={{ padding: '4px 10px', fontSize: 11.5 }}
+                      disabled={selectedBulkIds.size === 0}
+                      onClick={() => hideBulkItems(Array.from(selectedBulkIds))}
+                    >
+                      👁 Ẩn {selectedBulkIds.size} bài khỏi app
+                    </button>
+                    <button
+                      className="btn btn-danger"
+                      style={{ padding: '4px 10px', fontSize: 11.5 }}
+                      disabled={selectedBulkIds.size === 0}
+                      onClick={() => openBulkDeleteModal(Array.from(selectedBulkIds))}
+                    >
+                      🗑 Xoá {selectedBulkIds.size} bài vào Thùng rác
+                    </button>
+                    <button
+                      className="btn"
+                      style={{ padding: '4px 8px', fontSize: 11.5 }}
+                      onClick={() => {
+                        setBulkSelectMode(false);
+                        setSelectedBulkIds(new Set());
+                      }}
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Sound Rows List (progressive 80-row windowing for instant 60fps on huge libraries!) */}
+              <div
+                className="sound-list"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  if (visibleLimit < filteredSounds.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 280) {
+                    setVisibleLimit((lim) => Math.min(filteredSounds.length, lim + 80));
+                  }
+                }}
+              >
+                {filteredSounds.slice(0, visibleLimit).map((it) => {
                   const res = resolveSound(it, projectKey, relativeMatch, keyOverrides[it.id]);
                   const col = categoryColor(it.category);
                   const isPlayingThis = audioEngine.isPreviewPlaying && audioEngine.previewPath === res.path;
-                  const isFav = favorites.includes(it.id);
+                  const isFav = favoriteSet.has(it.id);
                   const rootsCount = availableRoots(it).length;
+                  const voiceInfo = voiceInfoMap.get(it.id);
+                  const isBulkChecked = bulkSelectMode && selectedBulkIds.has(it.id);
 
                   return (
                     <div
                       key={it.id}
-                      className={`sound-row ${selectedItem?.id === it.id ? 'selected' : ''}`}
-                      draggable
+                      className={`sound-row ${selectedItem?.id === it.id ? 'selected' : ''} ${isBulkChecked ? 'bulk-checked' : ''}`}
+                      draggable={!bulkSelectMode}
                       onDragStart={(e) => {
+                        if (bulkSelectMode) return;
                         e.dataTransfer.setData('application/x-fcxp-sound', it.id);
                         if (res.path) {
                           window.fcxpAPI.startNativeDrag(res.path);
@@ -3415,20 +3648,30 @@ const App: React.FC = () => {
                       }}
                       onClick={() => handleSelectAndPreview(it, true)}
                     >
-                      <button
-                        className="play-circle"
-                        style={{
-                          background: isPlayingThis ? col : `${col}26`,
-                          color: isPlayingThis ? '#111' : col,
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedID(it.id);
-                          if (res.path) audioEngine.togglePreview(res.path);
-                        }}
-                      >
-                        {isPlayingThis ? '■' : '▶'}
-                      </button>
+                      {bulkSelectMode ? (
+                        <input
+                          type="checkbox"
+                          className="bulk-check"
+                          checked={isBulkChecked}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleBulkItem(it.id)}
+                        />
+                      ) : (
+                        <button
+                          className="play-circle"
+                          style={{
+                            background: isPlayingThis ? col : `${col}26`,
+                            color: isPlayingThis ? '#111' : col,
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedID(it.id);
+                            if (res.path) audioEngine.togglePreview(res.path);
+                          }}
+                        >
+                          {isPlayingThis ? '■' : '▶'}
+                        </button>
+                      )}
 
                       <div className="sound-meta">
                         <div className="sound-title">{it.name}</div>
@@ -3436,10 +3679,18 @@ const App: React.FC = () => {
                           <span className="cat-dot" style={{ background: col, width: 6, height: 6 }} />
                           <span>{it.category}</span>
                           {it.id.startsWith('my:') && <span style={{ color: 'var(--gold)' }}>· {it.pack}</span>}
+                          {voiceInfo?.voiceKind && (
+                            <span style={{ color: '#d6c2ff' }}>· {voiceInfo.voiceKind}</span>
+                          )}
                         </div>
                       </div>
 
                       <div className="sound-pills">
+                        {voiceInfo && (
+                          <span className="tag-pill voice" title={`SFX có tiếng người (${voiceInfo.voiceKind || 'Vocal'})`}>
+                            🗣️ Tiếng người
+                          </span>
+                        )}
                         {res.root != null ? (
                           <span className={`tag-pill ${res.isRelative ? 'rel' : 'gold'}`}>
                             {res.isRelative ? '≈ ' : ''}
@@ -3493,6 +3744,20 @@ const App: React.FC = () => {
                     </div>
                   );
                 })}
+                {visibleLimit < filteredSounds.length && (
+                  <div className="list-load-more">
+                    <span>
+                      Đang hiển thị {visibleLimit.toLocaleString('vi-VN')} / {filteredSounds.length.toLocaleString('vi-VN')} bộ âm
+                    </span>
+                    <button
+                      className="btn"
+                      style={{ padding: '4px 12px', fontSize: 11.5 }}
+                      onClick={() => setVisibleLimit((lim) => Math.min(filteredSounds.length, lim + 120))}
+                    >
+                      Tải thêm…
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Bottom Reference Track Key/BPM Detector Dock */}
@@ -3997,6 +4262,41 @@ const App: React.FC = () => {
                     {isDeleting
                       ? '⏳ Đang chuyển vào Thùng rác…'
                       : `🗑 Xóa toàn bộ ${deleteTarget.allPaths.length} file trong album vào Thùng rác`}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {deleteTarget.kind === 'bulk' && (
+              <>
+                <div style={{ fontSize: 13, color: 'var(--text-primary)', lineHeight: 1.5 }}>
+                  Đang chọn hàng loạt <b>{deleteTarget.itemCount.toLocaleString('vi-VN')} bộ âm thanh</b>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    Tổng cộng <b>{deleteTarget.allPaths.length.toLocaleString('vi-VN')} file</b> trên ổ đĩa sẽ được xử lý.
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                  <button
+                    className="btn"
+                    disabled={isDeleting}
+                    onClick={() => {
+                      hideBulkItems(deleteTarget.itemIds);
+                      setDeleteTarget(null);
+                    }}
+                  >
+                    👁 Chỉ ẩn {deleteTarget.itemCount} bộ âm khỏi app (giữ nguyên file gốc)
+                  </button>
+                  <button
+                    className="btn btn-danger"
+                    disabled={isDeleting}
+                    onClick={async () => {
+                      await executeTrashPaths(deleteTarget.allPaths, `${deleteTarget.itemCount} SFX đã chọn`);
+                      setSelectedBulkIds(new Set());
+                    }}
+                  >
+                    {isDeleting
+                      ? '⏳ Đang chuyển vào Thùng rác…'
+                      : `🗑 Xóa toàn bộ ${deleteTarget.allPaths.length.toLocaleString('vi-VN')} file vào Thùng rác`}
                   </button>
                 </div>
               </>

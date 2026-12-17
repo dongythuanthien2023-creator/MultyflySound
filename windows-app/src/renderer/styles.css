@@ -620,12 +620,13 @@ body,
 }
 
 .filter-bar {
-  padding: 8px 14px;
+  padding: 9px 14px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   background: rgba(24, 24, 29, 0.7);
 }
 
@@ -633,6 +634,8 @@ body,
   display: flex;
   align-items: baseline;
   gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .filter-title h2 {
   font-size: 15px;
@@ -646,7 +649,8 @@ body,
 .filter-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 7px;
 }
 
 .select-pill {
@@ -1768,6 +1772,54 @@ body,
 .composer-lane-row.locked {
   background: rgba(237, 189, 107, 0.09);
   border-color: rgba(237, 189, 107, 0.35);
+}
+
+/* ================= VOCAL BADGE, BULK CLEANUP BAR & LOAD MORE ================= */
+.tag-pill.voice {
+  background: rgba(177, 140, 255, 0.16);
+  border-color: rgba(177, 140, 255, 0.42);
+  color: #d6c2ff;
+}
+
+.nav-badge.voice {
+  background: rgba(177, 140, 255, 0.22);
+  color: #d6c2ff;
+}
+
+.bulk-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+  background: linear-gradient(90deg, rgba(177, 140, 255, 0.12), rgba(237, 189, 107, 0.08));
+  border-bottom: 1px solid rgba(177, 140, 255, 0.32);
+  font-size: 12px;
+}
+
+.bulk-check {
+  width: 16px;
+  height: 16px;
+  justify-self: center;
+  accent-color: var(--gold);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sound-row.bulk-checked {
+  background: rgba(177, 140, 255, 0.1);
+  border-color: rgba(177, 140, 255, 0.36);
+}
+
+.list-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 /* ================= SETUP VIEW ================= */
