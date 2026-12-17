@@ -31,6 +31,7 @@ import {
   STYLE_POLICIES,
   StylePolicy,
 } from './musicRules';
+import { classifySoundVoice } from './voiceFilter';
 
 export type SoundRole =
   | 'pad'
@@ -221,9 +222,13 @@ export function soundTagsOf(it: SoundItem): string[] {
   return Array.from(s).sort();
 }
 
+export type ArcType = 'auto' | 'start_strong' | 'quiet_middle_climax' | 'steady_build' | 'fade_out' | 'flat_underscore';
+
 export interface PromptIntent {
   duration: number;
+  durationExplicit: boolean;
   mode: 'major' | 'minor';
+  modeExplicit: boolean;
   bpm?: number;
   explicitKey?: MusicalKey;
   action: boolean;
@@ -240,53 +245,235 @@ export interface PromptIntent {
   wantsBuild: boolean;
   wantsLogoEnd: boolean;
   wantsClock: boolean;
+  wantsDrums: boolean;
+  wantsVocals: boolean;
+  forbidDrums: boolean;
+  forbidSfx: boolean;
+  forbidHits: boolean;
+  forbidRisers: boolean;
+  requestedInstruments: string[];
+  requestedTextures: string[];
+  avoidInstruments: string[];
+  requestedLabels: string[];
+  avoidedLabels: string[];
+  arcType: ArcType;
+  arcLabel: string;
   recommendedReverb: ReverbPreset;
   matched: string[];
+}
+
+const INSTRUMENT_SPECS: Array<{ key: string; label: string; promptRx: RegExp; soundRx: RegExp }> = [
+  { key: 'piano', label: 'Piano', promptRx: /(piano|dương\s*cầm)/i, soundRx: /(piano|felt|keys|rhodes|ivory)/i },
+  { key: 'cello', label: 'Cello', promptRx: /(cello|xen[\s-]*lô)/i, soundRx: /(cello|viola)/i },
+  { key: 'strings', label: 'Dàn dây / Violin', promptRx: /(violin|vi[\s-]*ô[\s-]*lông|dàn\s*dây|nhạc\s*dây|strings?|orchestr\w*|giao\s*hưởng)/i, soundRx: /(violin|string|cello|orchestr|ensemble|arco|pizz)/i },
+  { key: 'guitar', label: 'Guitar', promptRx: /(guitar|ghi[\s-]*ta|acoustic)/i, soundRx: /(guitar|acoustic|pluck|ukulele)/i },
+  { key: 'synth', label: 'Synth / Điện tử', promptRx: /(synth|điện\s*tử|electronic|arp|moog|cyberpunk|edm|techno)/i, soundRx: /(synth|electronic|arp|moog|neon|digital|analog|pluck|pad)/i },
+  { key: 'brass', label: 'Kèn đồng / Brass', promptRx: /(brass|kèn\s*đồng|horn|braam|kèn\s*hùng\s*tráng)/i, soundRx: /(brass|horn|braam|trumpet|trombone|tuba)/i },
+  { key: 'bass', label: 'Bass / Sub trầm', promptRx: /(\bbass\b|\bsub\b|trầm\s*sâu|808)/i, soundRx: /(bass|sub|808|low|drone)/i },
+  { key: 'drums', label: 'Trống / Nhịp gõ', promptRx: /(trống|drums?|taiko|percussion|bộ\s*gõ|nhịp\s*trống)/i, soundRx: /(drum|taiko|perc|tom|kick|snare|timpani|beat|war)/i },
+  { key: 'choir', label: 'Hợp xướng / Vocal', promptRx: /(hợp\s*xướng|choir|choral|giọng\s*hát|vocal|tiếng\s*hát)/i, soundRx: /(choir|choral|vocal|vox|voice|sing|opera)/i },
+  { key: 'flute', label: 'Sáo / Flute', promptRx: /(tiếng\s*sáo|sáo\s*trúc|\bsáo\b|flute)/i, soundRx: /(flute|woodwind|whistle|bamboo|wind\s*instr)/i },
+  { key: 'bell', label: 'Chuông / Bell', promptRx: /(chuông|\bbells?\b|chimes?|music\s*box|hộp\s*nhạc)/i, soundRx: /(bell|chime|glock|music\s*box|celesta|kalimba|marimba)/i },
+];
+
+const TEXTURE_SPECS: Array<{ key: string; label: string; promptRx: RegExp; soundRx: RegExp }> = [
+  { key: 'clock', label: 'Đồng hồ tích tắc', promptRx: /(đồng\s*hồ|tích\s*tắc|clock|ticking|\btick\b|đếm\s*ngược)/i, soundRx: /(clock|tick|click|countdown|metronome)/i },
+  { key: 'heartbeat', label: 'Nhịp tim', promptRx: /(nhịp\s*tim|tim\s*đập|heartbeat)/i, soundRx: /(heart|pulse|thump)/i },
+  { key: 'rain', label: 'Tiếng mưa', promptRx: /(tiếng\s*mưa|mưa\s*rơi|cơn\s*mưa|\brain\b)/i, soundRx: /(rain|storm|drizzle|thunder)/i },
+  { key: 'wind', label: 'Tiếng gió', promptRx: /(tiếng\s*gió|gió\s*thổi|\bwind\b)/i, soundRx: /(wind|breeze|gust|air)/i },
+  { key: 'ocean', label: 'Sóng biển', promptRx: /(sóng\s*biển|tiếng\s*biển|đại\s*dương|\bocean\b|sea\s*wave)/i, soundRx: /(ocean|sea|wave|water|beach)/i },
+  { key: 'fire', label: 'Lửa cháy', promptRx: /(lửa\s*cháy|tiếng\s*lửa|lò\s*sưởi|campfire|fireplace)/i, soundRx: /(fire|flame|crackle|ember)/i },
+  { key: 'vinyl', label: 'Đĩa than / Lo-fi', promptRx: /(đĩa\s*than|vinyl|lofi|lo-fi)/i, soundRx: /(vinyl|lofi|lo-fi|crackle|tape|dust)/i },
+];
+
+function parseExplicitKeyFromPrompt(prompt: string): MusicalKey | undefined {
+  // English / notation: "tông Am", "key D minor", "tone C#", "giọng F major"
+  const m = prompt.match(/(?:tông|tong|key|tone|giọng|giong)\s+([A-G][#b♯♭]?)\s*(m|min|minor|maj|major|thứ|thu|trưởng|truong)?\b/i);
+  if (m) {
+    const root = parsePitchClass(m[1]);
+    if (root !== null) {
+      const q = (m[2] || '').toLowerCase();
+      const mode: 'major' | 'minor' = q === 'm' || q.startsWith('min') || q.startsWith('th') ? 'minor' : 'major';
+      return { root, mode };
+    }
+  }
+  // Vietnamese solfege: "đô trưởng", "la thứ", "rê thứ", "son trưởng", "fa thứ", "mi thứ", "si thứ"
+  const solfege: Array<[RegExp, number]> = [
+    [/\b(đô|do)\b/i, 0],
+    [/\b(rê|re)\b/i, 2],
+    [/\b(mi)\b/i, 4],
+    [/\b(fa|pha)\b/i, 5],
+    [/\b(son|sol)\b/i, 7],
+    [/\b(la)\b/i, 9],
+    [/\b(si)\b/i, 11],
+  ];
+  const vm = prompt.match(/(đô|do|rê|re|mi|fa|pha|son|sol|la|si)\s+(thứ|thu|trưởng|truong)/i);
+  if (vm) {
+    for (const [rx, root] of solfege) {
+      if (rx.test(vm[1])) {
+        const mode: 'major' | 'minor' = vm[2].toLowerCase().startsWith('th') ? 'minor' : 'major';
+        return { root, mode };
+      }
+    }
+  }
+  return undefined;
 }
 
 export function parsePromptIntent(prompt: string): PromptIntent {
   const l = prompt.toLowerCase();
   let duration = 30;
-  const secMatch = l.match(/(\d{1,3})\s*(giây|giay|sec|s\b)/);
-  const minMatch = l.match(/(\d)\s*(phút|phut|min)/);
-  if (secMatch) duration = Math.max(8, Math.min(180, parseInt(secMatch[1], 10)));
-  else if (minMatch) duration = Math.max(15, Math.min(180, parseInt(minMatch[1], 10) * 60));
+  let durationExplicit = false;
+  const secMatch = l.match(/(\d{1,3})\s*(giây|giay|sec\b|s\b)/);
+  const minMatch = l.match(/(\d)\s*(phút|phut|min\b)/);
+  if (secMatch) {
+    duration = Math.max(8, Math.min(180, parseInt(secMatch[1], 10)));
+    durationExplicit = true;
+  } else if (minMatch) {
+    duration = Math.max(15, Math.min(180, parseInt(minMatch[1], 10) * 60));
+    durationExplicit = true;
+  }
 
   const bpmM = l.match(/(\d{2,3})\s*bpm/);
-  const bpm = bpmM ? parseInt(bpmM[1], 10) : undefined;
+  let bpm = bpmM ? Math.max(55, Math.min(180, parseInt(bpmM[1], 10))) : undefined;
+  if (!bpm) {
+    if (/(rất\s*chậm|thật\s*chậm|nhịp\s*chậm|slow\s*tempo)/i.test(l)) bpm = 78;
+    else if (/(nhịp\s*nhanh|tốc\s*độ\s*cao|fast\s*tempo|dồn\s*dập)/i.test(l)) bpm = 128;
+    else if (/(nhịp\s*vừa|medium\s*tempo)/i.test(l)) bpm = 104;
+  }
+
+  const explicitKey = parseExplicitKeyFromPrompt(prompt);
+
+  // 1. Separate negation clauses FIRST so "không có trống, không cú hit" NEVER triggers positive flags!
+  const negatedChunks: string[] = [];
+  const positiveText = l.replace(
+    /(?:không(?:\s+(?:có|cần|dùng|thêm|chèn|muốn))?|đừng(?:\s+(?:có|thêm|chèn|dùng))?|tránh(?:\s+dùng)?|bỏ(?:\s+qua)?|\bno\b|\bwithout\b)\s+[^,.;!?\n]{1,42}/gi,
+    (match) => {
+      negatedChunks.push(match);
+      return ' ';
+    }
+  );
+  const negatedText = negatedChunks.join(' ');
+
+  const forbidDrums = /(trống|drums?|taiko|percussion|nhịp\s*trống|gõ)/i.test(negatedText);
+  const forbidSfx = /(sfx|hiệu\s*ứng|tiếng\s*động|whoosh|boom|chèn\s*sfx)/i.test(negatedText) || /(thuần\s*nhạc|chỉ\s*nhạc\s*cụ|pure\s*music)/i.test(l);
+  const forbidHits = forbidSfx || /(cú\s*hit|\bhits?\b|boom|nổ|impact|jump[\s-]*scare)/i.test(negatedText);
+  const forbidRisers = forbidSfx || /(riser|tiếng\s*dâng)/i.test(negatedText);
+
+  const avoidInstruments: string[] = [];
+  const avoidedLabels: string[] = [];
+  if (forbidDrums) avoidedLabels.push('không trống');
+  if (forbidSfx) avoidedLabels.push('không SFX');
+  else {
+    if (forbidHits) avoidedLabels.push('không cú hit');
+    if (forbidRisers) avoidedLabels.push('không riser');
+  }
+  for (const spec of INSTRUMENT_SPECS) {
+    if (spec.promptRx.test(negatedText)) {
+      avoidInstruments.push(spec.key);
+      if (spec.key !== 'drums') avoidedLabels.push(`không ${spec.label}`);
+    }
+  }
+
+  // 2. Extract explicitly requested instruments & atmospheric textures from POSITIVE text
+  const requestedInstruments: string[] = [];
+  const requestedLabels: string[] = [];
+  for (const spec of INSTRUMENT_SPECS) {
+    if (!avoidInstruments.includes(spec.key) && spec.promptRx.test(positiveText)) {
+      requestedInstruments.push(spec.key);
+      requestedLabels.push(spec.label);
+    }
+  }
+
+  const requestedTextures: string[] = [];
+  for (const spec of TEXTURE_SPECS) {
+    if (!spec.promptRx.test(negatedText) && spec.promptRx.test(positiveText)) {
+      requestedTextures.push(spec.key);
+      requestedLabels.push(spec.label);
+    }
+  }
+
+  const wantsDrums = !forbidDrums && (requestedInstruments.includes('drums') || /(dồn\s*dập|mạnh\s*mẽ|bùng\s*nổ\s*nhịp)/i.test(positiveText));
+  const wantsVocals = requestedInstruments.includes('choir') || /(tiếng\s*người|giọng\s*nói|vocal)/i.test(positiveText);
+
+  // 3. Structural phrases FIRST (and strip mid-section breakdown words before testing overall calm mood!)
+  const wantsQuietMiddle = /(khoảng\s*trầm|trầm\s*lắng\s*ở\s*giữa|đoạn\s*trầm\s*lắng|lắng\s*ở\s*giữa|khoảng\s*lặng|chùng\s*xuống|breakdown|dịu\s*xuống\s*ở\s*giữa)/i.test(positiveText);
+  const wantsStartStrong = /(mạnh\s*ngay\s*từ\s*đầu|bùng\s*nổ\s*ngay\s*từ\s*đầu|dồn\s*dập\s*(?:ngay\s*)?từ\s*đầu|vào\s*thẳng\s*cao\s*trào|start\s*strong)/i.test(positiveText);
+  const wantsFadeOut = /(dịu\s*dần\s*về\s*cuối|nhẹ\s*dần\s*(?:về\s*)?cuối|lắng\s*đọng\s*(?:về\s*)?cuối|nhỏ\s*dần\s*kết|fade\s*out|kết\s*nhẹ\s*nhàng)/i.test(positiveText);
+  const wantsFlatUnderscore = /(đều\s*đều|không\s*cao\s*trào|không\s*gây\s*giật\s*mình|không\s*lấn\s*giọng|podcast|lời\s*thoại|voice[\s-]*over|nói\s*chuyện|thuyết\s*minh)/i.test(l);
+  const wantsBuild = !wantsFlatUnderscore && /(tăng\s*dần|dâng\s*dần|dồn\s*dập|cao\s*trào|bùng\s*nổ|build\s*up|climax)/i.test(positiveText);
+  const wantsLogoEnd = !forbidHits && /(kết\s*bằng|hiện\s*logo|cú\s*hit|jump[\s-]*scare|chốt\s*logo|chốt\s*bằng\s*(?:hit|boom|nổ)|logo\s*hit)/i.test(positiveText);
+  const wantsClock = requestedTextures.includes('clock');
+
+  const moodText = positiveText.replace(/(?:có\s+)?(?:đoạn|khoảng)\s+trầm\s*lắng(?:\s+ở\s+giữa)?/gi, ' ');
 
   const matched: string[] = [];
-  const has = (words: string[], tag: string) => {
-    if (words.some((w) => l.includes(w))) {
+  const has = (words: string[], tag: string, src = moodText) => {
+    if (words.some((w) => src.includes(w))) {
       matched.push(tag);
       return true;
     }
     return false;
   };
 
-  const action = has(['hành động', 'action', 'rượt đuổi', 'tốc độ', 'thể thao', 'nhanh'], 'hành động');
-  const epic = has(['hoành tráng', 'trailer', 'epic', 'hùng tráng', 'bùng nổ', 'điện ảnh', 'cinematic'], 'điện ảnh');
-  const tense = has(['kịch tính', 'căng thẳng', 'hồi hộp', 'bí ẩn', 'suspense', 'gay cấn'], 'kịch tính');
-  const horror = has(['kinh dị', 'rùng rợn', 'ma quái', 'ám ảnh', 'horror', 'u tối', 'u ám'], 'u ám');
-  const sad = has(['buồn', 'sâu lắng', 'tâm trạng', 'cô đơn', 'sad', 'hoài niệm'], 'cảm xúc');
-  const calm = has(['trầm lắng', 'nhẹ nhàng', 'êm', 'chill', 'calm', 'du lịch', 'thư giãn'], 'trầm lắng');
-  const happy = has(['tươi sáng', 'vui', 'hy vọng', 'truyền cảm hứng', 'inspiring', 'phóng khoáng', 'vlog'], 'tươi sáng');
-  const romantic = has(['lãng mạn', 'cưới', 'tình cảm', 'ấm áp', 'wedding'], 'lãng mạn');
-  const modern = has(['công nghệ', 'review', 'hiện đại', 'điện tử', 'cyberpunk', 'synth', 'tech', 'gaming'], 'hiện đại');
-  const minimal = has(['tối giản', 'gọn gàng', 'không lấn giọng', 'podcast', 'minimal', 'tinh tế'], 'tối giản');
-  const wantsQuietMiddle = has(['khoảng trầm', 'trầm lắng ở giữa', 'khoảng lặng', 'chùng xuống', 'breakdown'], 'có đoạn lắng');
-  const wantsBuild = has(['tăng dần', 'dồn dập', 'cao trào', 'bùng nổ', 'build'], 'cao trào');
-  const wantsLogoEnd = has(['kết bằng', 'hiện logo', 'cú hit', 'jump-scare', 'outro', 'intro'], 'kết bằng hit');
-  const wantsClock = has(['đồng hồ', 'tích tắc', 'clock', 'tick', 'đếm ngược'], 'tích tắc');
+  const action = has(['hành động', 'action', 'rượt đuổi', 'tốc độ', 'thể thao', 'dồn dập', 'chiến đấu'], 'hành động');
+  const epic = has(['hoành tráng', 'trailer', 'epic', 'hùng tráng', 'bùng nổ', 'điện ảnh', 'cinematic', 'sử thi'], 'điện ảnh');
+  const tense = has(['kịch tính', 'căng thẳng', 'hồi hộp', 'bí ẩn', 'suspense', 'gay cấn', 'trinh thám', 'điều tra'], 'kịch tính');
+  const horror = has(['kinh dị', 'rùng rợn', 'ma quái', 'ám ảnh', 'horror', 'u tối', 'u ám', 'ghê rợn'], 'kinh dị / u ám');
+  const sad = has(['buồn', 'sâu lắng', 'tâm trạng', 'cô đơn', 'sad', 'hoài niệm', 'xúc động', 'bi thương', 'chia ly'], 'cảm xúc / buồn');
+  const calm = has(['trầm lắng', 'nhẹ nhàng', 'êm dịu', 'êm ái', 'chill', 'calm', 'du lịch', 'thư giãn', 'yên bình', 'mộc mạc'], 'nhẹ nhàng');
+  const happy = has(['tươi sáng', 'vui tươi', 'vui vẻ', 'hy vọng', 'truyền cảm hứng', 'inspiring', 'phóng khoáng', 'vlog', 'tích cực', 'hạnh phúc', 'năng lượng tích cực'], 'tươi sáng');
+  const romantic = has(['lãng mạn', 'đám cưới', 'tình cảm', 'ấm áp', 'wedding', 'yêu thương', 'ngọt ngào'], 'lãng mạn');
+  const modern = has(['công nghệ', 'review', 'hiện đại', 'điện tử', 'cyberpunk', 'synth', 'tech', 'gaming', 'quảng cáo sản phẩm', 'tvc'], 'hiện đại');
+  const minimal = has(['tối giản', 'gọn gàng', 'không lấn giọng', 'podcast', 'minimal', 'tinh tế', 'thuyết minh'], 'tối giản', l);
 
-  const mode: 'major' | 'minor' = (happy || romantic) && !horror && !tense && !sad ? 'major' : 'minor';
+  if (wantsQuietMiddle) matched.push('có đoạn lắng giữa');
+  if (wantsBuild) matched.push('có cao trào');
+  if (wantsLogoEnd) matched.push('chốt hit / logo');
+
+  // 4. Determine structural arc explicitly from prompt
+  let arcType: ArcType = 'auto';
+  let arcLabel = 'Tự động theo phong cách';
+  if (wantsFlatUnderscore) {
+    arcType = 'flat_underscore';
+    arcLabel = 'Nền êm đều · Không lấn giọng';
+  } else if (wantsStartStrong) {
+    arcType = 'start_strong';
+    arcLabel = wantsQuietMiddle ? 'Mở mạnh → Lắng giữa → Cao trào' : 'Dồn dập từ đầu → Đỉnh cao trào';
+  } else if (wantsQuietMiddle && (wantsBuild || action || epic)) {
+    arcType = 'quiet_middle_climax';
+    arcLabel = 'Mở → Trầm lắng giữa → Bùng nổ cuối';
+  } else if (wantsFadeOut) {
+    arcType = 'fade_out';
+    arcLabel = 'Mở êm → Nở giữa → Dịu dần kết';
+  } else if (wantsBuild) {
+    arcType = 'steady_build';
+    arcLabel = 'Tăng dần năng lượng → Cao trào';
+  }
+
+  // 5. Musical Mode polarity (explicit key > bright/happy/romantic > dark/sad/horror/tense)
+  let mode: 'major' | 'minor' = 'minor';
+  let modeExplicit = false;
+  if (explicitKey) {
+    mode = explicitKey.mode;
+    modeExplicit = true;
+  } else if ((happy || romantic) && !horror && !tense && !sad) {
+    mode = 'major';
+    modeExplicit = true;
+  } else if (horror || tense || sad || epic || action) {
+    mode = 'minor';
+    modeExplicit = true;
+  }
+
   const recommendedReverb: ReverbPreset =
     horror || (epic && !minimal) ? 'cavern' : minimal || modern ? 'room' : 'hall';
 
   return {
     duration,
+    durationExplicit,
     mode,
+    modeExplicit,
     bpm,
+    explicitKey,
     action,
     epic,
     tense,
@@ -301,9 +488,132 @@ export function parsePromptIntent(prompt: string): PromptIntent {
     wantsBuild,
     wantsLogoEnd,
     wantsClock,
+    wantsDrums,
+    wantsVocals,
+    forbidDrums,
+    forbidSfx,
+    forbidHits,
+    forbidRisers,
+    requestedInstruments,
+    requestedTextures,
+    avoidInstruments,
+    requestedLabels,
+    avoidedLabels,
+    arcType,
+    arcLabel,
     recommendedReverb,
     matched,
   };
+}
+
+/**
+ * Weighted style classifier when user chooses "Tự động" — prevents e.g. Action Trailers
+ * mentioning "có đoạn trầm lắng ở giữa" or "kịch tính" from being misrouted to Emotional or Tension!
+ */
+export function resolveAutoStyleFromIntent(intent: PromptIntent): Exclude<ComposeStyle, 'auto'> {
+  const scores: Record<Exclude<ComposeStyle, 'auto'>, number> = {
+    cinematic: 0.5,
+    modern: 0,
+    emotional: 0,
+    tension: 0,
+    minimal: 0,
+  };
+
+  if (intent.epic) scores.cinematic += 4.5;
+  if (intent.action) scores.cinematic += 3.5;
+  if (intent.wantsBuild) scores.cinematic += 1.6;
+  if (intent.wantsLogoEnd) scores.cinematic += 1.4;
+  if (intent.requestedInstruments.includes('brass')) scores.cinematic += 2.0;
+
+  if (intent.modern) scores.modern += 5.5;
+  if (intent.requestedInstruments.includes('synth')) scores.modern += 2.4;
+  if (intent.action && intent.modern) scores.modern += 2.0;
+
+  if (intent.horror) scores.tension += 5.5;
+  if (intent.tense) scores.tension += intent.action || intent.epic ? 1.5 : 4.0;
+  if (intent.wantsClock || intent.requestedTextures.includes('heartbeat')) scores.tension += 2.2;
+
+  if (intent.sad) scores.emotional += 4.8;
+  if (intent.romantic) scores.emotional += 4.8;
+  if (intent.calm) scores.emotional += 3.2;
+  if (intent.happy && !intent.modern && !intent.action) scores.emotional += 3.6;
+  if ((intent.requestedInstruments.includes('piano') || intent.requestedInstruments.includes('cello')) && !intent.action && !intent.epic) {
+    scores.emotional += 1.8;
+  }
+
+  if (intent.minimal) scores.minimal += 5.5;
+  if (intent.arcType === 'flat_underscore') scores.minimal += 3.8;
+  if (intent.forbidDrums && intent.forbidSfx) scores.minimal += 1.8;
+
+  let best: Exclude<ComposeStyle, 'auto'> = 'cinematic';
+  let bestVal = -Infinity;
+  (Object.keys(scores) as Array<Exclude<ComposeStyle, 'auto'>>).forEach((st) => {
+    if (scores[st] > bestVal) {
+      bestVal = scores[st];
+      best = st;
+    }
+  });
+  return best;
+}
+
+function itemMatchesSpecKey(it: SoundItem, key: string): boolean {
+  const blob = `${it.name} ${it.rawName || ''} ${it.category} ${it.subcategory || ''}`;
+  const inst = INSTRUMENT_SPECS.find((s) => s.key === key);
+  if (inst) return inst.soundRx.test(blob);
+  const tex = TEXTURE_SPECS.find((s) => s.key === key);
+  if (tex) return tex.soundRx.test(blob);
+  return false;
+}
+
+function isDisallowedByIntent(it: SoundItem, intent: PromptIntent): boolean {
+  const role = soundRoleOf(it);
+  if (intent.forbidDrums && (role === 'drumLoop' || role === 'drumHit')) return true;
+  if (intent.forbidSfx && (role === 'riser' || role === 'hit' || role === 'drumHit' || role === 'transition')) return true;
+  if (intent.forbidHits && (role === 'hit' || role === 'drumHit')) return true;
+  if (intent.forbidRisers && role === 'riser') return true;
+  if (!intent.wantsVocals && classifySoundVoice(it).hasVoice) return true;
+  for (const avoidKey of intent.avoidInstruments) {
+    if (itemMatchesSpecKey(it, avoidKey)) return true;
+  }
+  return false;
+}
+
+function promptRelevanceScore(it: SoundItem, intent: PromptIntent): number {
+  let sc = 0;
+  // Massive priority boost when sound matches an instrument or texture explicitly requested in the prompt!
+  for (const req of intent.requestedInstruments) {
+    if (itemMatchesSpecKey(it, req)) sc += 11.5;
+  }
+  for (const tex of intent.requestedTextures) {
+    if (itemMatchesSpecKey(it, tex)) sc += 12.5;
+  }
+
+  // Mood tag alignment from prompt
+  const tags = soundTagsOf(it);
+  const wantMoodTags = new Set<string>();
+  if (intent.action) ['action', 'pulse', 'drums'].forEach((t) => wantMoodTags.add(t));
+  if (intent.epic) ['epic', 'cinematic', 'brass', 'strings'].forEach((t) => wantMoodTags.add(t));
+  if (intent.horror) ['dark', 'eerie', 'tense', 'low'].forEach((t) => wantMoodTags.add(t));
+  if (intent.tense) ['tense', 'dark', 'clock', 'pulse'].forEach((t) => wantMoodTags.add(t));
+  if (intent.sad) ['sad', 'emotional', 'piano', 'strings', 'warm'].forEach((t) => wantMoodTags.add(t));
+  if (intent.romantic) ['warm', 'emotional', 'piano', 'strings', 'hopeful'].forEach((t) => wantMoodTags.add(t));
+  if (intent.happy) ['bright', 'hopeful', 'airy', 'warm'].forEach((t) => wantMoodTags.add(t));
+  if (intent.calm) ['calm', 'warm', 'airy', 'minimal'].forEach((t) => wantMoodTags.add(t));
+  if (intent.modern) ['modern', 'electronic', 'synth', 'pulse'].forEach((t) => wantMoodTags.add(t));
+  if (intent.minimal) ['minimal', 'calm', 'warm'].forEach((t) => wantMoodTags.add(t));
+
+  for (const tg of tags) {
+    if (wantMoodTags.has(tg)) sc += 2.6;
+  }
+
+  // Penalize dark/horror sounds when prompt is happy/bright/romantic, and vice versa
+  if ((intent.happy || intent.romantic) && !intent.horror && !intent.tense) {
+    if (tags.includes('eerie') || tags.includes('dark')) sc -= 6.5;
+  }
+  if ((intent.horror || intent.sad) && !intent.happy) {
+    if (tags.includes('bright') || tags.includes('hopeful')) sc -= 5.0;
+  }
+  return sc;
 }
 
 function uid(): string {
@@ -573,7 +883,7 @@ function styleKeywordScore(it: SoundItem, policy: StylePolicy): number {
   return sc;
 }
 
-// MARK: - Offline Musical Composer v4 (Distinct Styles + Strict SFX Policy + Real Variety + 12-Tone Harmony)
+// MARK: - Offline Musical Composer v5 (Prompt-First Musical Brain + Strict Negations + Distinct Styles + 12-Tone Harmony)
 
 export function composeOfflineMusic(
   prompt: string,
@@ -594,35 +904,36 @@ export function composeOfflineMusic(
   const ref = opts.referenceAnalysis || null;
   const D = opts.duration ?? intent.duration;
   const resolvedStyle: Exclude<ComposeStyle, 'auto'> =
-    opts.style && opts.style !== 'auto'
-      ? opts.style
-      : intent.minimal
-      ? 'minimal'
-      : intent.modern
-      ? 'modern'
-      : intent.horror || intent.tense
-      ? 'tension'
-      : intent.sad || intent.romantic || intent.calm
-      ? 'emotional'
-      : 'cinematic';
+    opts.style && opts.style !== 'auto' ? opts.style : resolveAutoStyleFromIntent(intent);
 
   const policy = STYLE_POLICIES[resolvedStyle];
   const explicitStyleChosen = !!(opts.style && opts.style !== 'auto');
 
-  const mode =
+  // Prompt explicit mood/key ALWAYS takes precedence over generic style defaultMode!
+  const mode: 'major' | 'minor' =
     opts.forcedKey?.mode ??
-    (ref ? ref.key.mode : explicitStyleChosen ? policy.defaultMode : intent.mode);
+    intent.explicitKey?.mode ??
+    (ref ? ref.key.mode : intent.modeExplicit ? intent.mode : explicitStyleChosen ? policy.defaultMode : intent.mode);
 
   const minorPool = [9, 2, 4, 0, 7, 5];
   const majorPool = [0, 7, 2, 5, 9, 4];
-  let key: MusicalKey = opts.forcedKey || (ref ? ref.key : {
-    root: mode === 'minor' ? minorPool[Math.floor(Math.random() * minorPool.length)] : majorPool[Math.floor(Math.random() * majorPool.length)],
-    mode,
-  });
+  let key: MusicalKey =
+    opts.forcedKey ||
+    intent.explicitKey ||
+    (ref
+      ? ref.key
+      : {
+          root: mode === 'minor' ? minorPool[Math.floor(Math.random() * minorPool.length)] : majorPool[Math.floor(Math.random() * majorPool.length)],
+          mode,
+        });
 
-  if (!opts.forcedKey && !ref && (!opts.excludeItemIds || opts.excludeItemIds.length === 0)) {
+  // Pre-filter pool against hard prompt prohibitions (no drums / no SFX / no human voice / avoided instruments)
+  const eligibleItems = items.filter((it) => !isDisallowedByIntent(it, intent));
+  const activeItems = eligibleItems.length >= 2 ? eligibleItems : items;
+
+  if (!opts.forcedKey && !intent.explicitKey && !ref && (!opts.excludeItemIds || opts.excludeItemIds.length === 0)) {
     const votes = new Map<number, number>();
-    for (const it of items) {
+    for (const it of activeItems) {
       const rts = availableRoots(it);
       if (rts.length === 1) {
         const r = rts[0];
@@ -637,6 +948,22 @@ export function composeOfflineMusic(
     }
   }
 
+  // Merge StylePolicy with explicit Prompt Directives (Prompt ALWAYS wins over generic style defaults!)
+  const allowDrums = intent.forbidDrums ? false : intent.wantsDrums ? true : policy.allowDrums;
+  const allowPulse = intent.forbidDrums && resolvedStyle === 'minimal' ? false : policy.allowPulse;
+  const allowTexture = policy.allowTexture || intent.requestedTextures.length > 0;
+  const effectiveSfx = {
+    allowTransitionSwell: intent.forbidSfx ? false : policy.sfx.allowTransitionSwell,
+    softSwellOnly: policy.sfx.softSwellOnly,
+    allowClimaxRiser: intent.forbidSfx || intent.forbidRisers ? false : intent.wantsBuild && resolvedStyle !== 'emotional' && resolvedStyle !== 'minimal' ? true : policy.sfx.allowClimaxRiser,
+    allowClimaxHit: intent.forbidSfx || intent.forbidHits ? false : intent.wantsLogoEnd ? true : policy.sfx.allowClimaxHit,
+    maxSfxTotal: intent.forbidSfx
+      ? 0
+      : intent.wantsLogoEnd && !intent.forbidHits
+      ? Math.max(policy.sfx.maxSfxTotal, 1)
+      : policy.sfx.maxSfxTotal,
+  };
+
   const locked = (opts.lockedLanes || []).map((l) => ({ ...l, locked: true }));
   const lockedIds = new Set(locked.map((l) => l.itemID));
   const recentlyUsed = new Set<string>(opts.excludeItemIds || []);
@@ -650,7 +977,7 @@ export function composeOfflineMusic(
     return it ? harmonicTierOf(it) === 'chordal' : false;
   });
 
-  const hasBoth = items.some((i) => i.id.startsWith('my:')) && items.some((i) => !i.id.startsWith('my:'));
+  const hasBoth = activeItems.some((i) => i.id.startsWith('my:')) && activeItems.some((i) => !i.id.startsWith('my:'));
   const used = new Set<string>(lockedIds);
   const lanes: StackLane[] = [...locked];
 
@@ -660,10 +987,10 @@ export function composeOfflineMusic(
     intent.bpm ??
     policy.defaultBpm;
 
-  // STEP A: Pick ONE Hero Musical Motif strongly shaped by StylePolicy (and avoiding previously used motifs on "Bản khác"!)
+  // STEP A: Pick ONE Hero Musical Motif strongly obeying the user's Prompt (instruments + mood) and StylePolicy
   let heroMotif: SoundItem | null = null;
   if (!lockedHasChordal) {
-    const chordalPool = items.filter(
+    const chordalPool = activeItems.filter(
       (it) => harmonicTierOf(it) === 'chordal' && isKeyCompatible(it, key) && !used.has(it.id) && it.duration >= 2.5
     );
     const freshChordal = chordalPool.filter((it) => !recentlyUsed.has(it.id));
@@ -671,24 +998,26 @@ export function composeOfflineMusic(
     if (activeChordalPool.length > 0) {
       const ranked = activeChordalPool
         .map((it) => {
+          const promptScore = promptRelevanceScore(it, intent);
           const stScore = styleKeywordScore(it, policy);
           const inBpmRange = it.bpm ? it.bpm >= policy.bpmRange[0] && it.bpm <= policy.bpmRange[1] : true;
-          const bpmFit = it.bpm ? (inBpmRange ? 2.8 : -1.8) - Math.abs(it.bpm - targetWantedBPM) / 22 : 0.6;
+          const bpmFit = it.bpm ? (inBpmRange ? 2.5 : -1.8) - Math.abs(it.bpm - targetWantedBPM) / 22 : 0.6;
           const earScore = acousticAffinity(it, resolvedStyle, intent);
           const freshPenalty = recentlyUsed.has(it.id) ? -12.0 : 0;
-          let sc = stScore + bpmFit + earScore + freshPenalty + Math.random() * 3.0;
-          if (opts.preferAdded !== false && hasBoth && it.id.startsWith('my:')) sc += 1.4;
+          let sc = promptScore + stScore + bpmFit + earScore + freshPenalty + Math.random() * 2.2;
+          if (opts.preferAdded !== false && hasBoth && it.id.startsWith('my:')) sc += 1.2;
           return { it, sc };
         })
         .sort((a, b) => b.sc - a.sc);
-      const topK = ranked.slice(0, Math.min(5, ranked.length));
-      heroMotif = topK[Math.floor(Math.random() * topK.length)].it;
+      const bestSc = ranked[0].sc;
+      const closeTop = ranked.filter((r) => r.sc >= bestSc - 3.2).slice(0, 4);
+      heroMotif = closeTop[Math.floor(Math.random() * closeTop.length)].it;
       used.add(heroMotif.id);
     }
   }
 
   // Lock cue BPM to Hero Motif's native BPM (unless explicitly forced or Reference-Guided)
-  const loopBPMs = Array.from(new Set(items.map((i) => i.bpm).filter((b): b is number => !!b))).sort((a, b) => a - b);
+  const loopBPMs = Array.from(new Set(activeItems.map((i) => i.bpm).filter((b): b is number => !!b))).sort((a, b) => a - b);
   const bpm =
     opts.forcedBPM ??
     (ref?.bpm ? Math.round(ref.bpm) : undefined) ??
@@ -697,7 +1026,7 @@ export function composeOfflineMusic(
       ? loopBPMs.reduce((prev, curr) => (Math.abs(curr - targetWantedBPM) < Math.abs(prev - targetWantedBPM) ? curr : prev))
       : targetWantedBPM);
 
-  // STEP B: Formal Chord Progression + Style-Specific Musical Form!
+  // STEP B: Formal Chord Progression + Prompt-Driven Musical Arc!
   const prog = selectChordProgression(key.mode, resolvedStyle, opts.progressionId);
   const beat = 60 / Math.max(50, bpm);
   const bar = beat * 4;
@@ -713,7 +1042,6 @@ export function composeOfflineMusic(
   };
 
   // Only drive multi-chord Pad progression if explicitly requested by user OR if no fixed melody/riff is playing underneath!
-  // (Avoids harmonic clashes between a fixed melody riff like "Double Cello 2" and a shifting Pad!)
   const explicitChordSelected = !!(opts.progressionId && opts.progressionId !== 'auto');
   const heroIsFixedMelody = !!heroMotif;
 
@@ -732,15 +1060,59 @@ export function composeOfflineMusic(
         description: rs.description,
       };
     });
+  } else if (intent.arcType === 'flat_underscore') {
+    const s1 = Math.max(bar, snapBar(D * 0.3));
+    sections = [
+      { id: uid(), name: 'Mở nền gọn', start: 0, end: s1, energy: 0.3, description: 'Nền sạch, ấm áp không lấn lời thoại' },
+      { id: uid(), name: 'Duy trì êm đều', start: s1, end: D, energy: 0.45, description: 'Giữ nhịp nhẹ nhàng, không giật mình' },
+    ];
+  } else if (intent.arcType === 'start_strong') {
+    if (intent.wantsQuietMiddle && D >= 18) {
+      const s1 = Math.max(bar, snapBar(D * 0.34));
+      const s2 = Math.max(s1 + bar, snapBar(D * 0.62));
+      sections = [
+        { id: uid(), name: 'Mở mạnh dồn dập', start: 0, end: s1, energy: 0.78, description: 'Bắt nhịp mạnh ngay từ giây đầu theo yêu cầu' },
+        { id: uid(), name: 'Trầm lắng giữa', start: s1, end: s2, energy: 0.28, description: 'Rút nhịp tạo khoảng thở tương phản' },
+        { id: uid(), name: 'Bùng nổ cao trào', start: s2, end: D, energy: 0.96, description: 'Đẩy đủ lớp âm bùng nổ về cuối' },
+      ];
+    } else {
+      const s1 = Math.max(bar, snapBar(D * 0.55));
+      sections = [
+        { id: uid(), name: 'Mở dồn dập', start: 0, end: s1, energy: 0.78, description: 'Bùng nhịp mạnh ngay từ đầu' },
+        { id: uid(), name: 'Đỉnh cao trào', start: s1, end: D, energy: 0.96, description: 'Giữ lực đẩy toàn dải đến cú chốt' },
+      ];
+    }
+  } else if (intent.arcType === 'quiet_middle_climax' && D >= 18) {
+    const s1 = Math.max(bar, snapBar(D * 0.28));
+    const s2 = Math.max(s1 + bar, snapBar(D * 0.58));
+    sections = [
+      { id: uid(), name: intent.action ? 'Hồi 1 · Dồn dập mở màn' : 'Hồi 1 · Mở chủ đề', start: 0, end: s1, energy: intent.action ? 0.68 : 0.42, description: intent.action ? 'Vào nhịp năng động giới thiệu chủ đề' : 'Mở chủ đề ấm áp trên nền Pedal' },
+      { id: uid(), name: 'Hồi 2 · Trầm lắng ở giữa', start: s1, end: s2, energy: 0.28, description: 'Rút trống & nhịp tạo khoảng lắng theo yêu cầu' },
+      { id: uid(), name: 'Hồi 3 · Bùng nổ cao trào', start: s2, end: D, energy: 0.96, description: 'Kéo riser & bung toàn bộ nhạc cụ vào cao trào' },
+    ];
+  } else if (intent.arcType === 'fade_out') {
+    const s1 = Math.max(bar, snapBar(D * 0.28));
+    const s2 = Math.max(s1 + bar, snapBar(D * 0.7));
+    sections = [
+      { id: uid(), name: 'Mở êm ái', start: 0, end: s1, energy: 0.34, description: 'Giới thiệu giai điệu nhẹ nhàng' },
+      { id: uid(), name: 'Nở cảm xúc', start: s1, end: s2, energy: 0.72, description: 'Mở sáng không gian ở đoạn giữa' },
+      { id: uid(), name: 'Dịu dần kết', start: s2, end: D, energy: 0.28, description: 'Thu nhỏ ấm áp & lắng đọng về cuối' },
+    ];
+  } else if (intent.arcType === 'steady_build' && D >= 18) {
+    const s1 = Math.max(bar, snapBar(D * 0.26));
+    const s2 = Math.max(s1 + bar, snapBar(D * 0.64));
+    sections = [
+      { id: uid(), name: 'Khởi đầu êm', start: 0, end: s1, energy: 0.32, description: 'Thiết lập không gian & chủ đề nền' },
+      { id: uid(), name: 'Tăng tốc dần', start: s1, end: s2, energy: 0.64, description: 'Bồi thêm nhịp & đẩy năng lượng tăng tiến' },
+      { id: uid(), name: 'Bùng nổ cuối', start: s2, end: D, energy: 0.96, description: 'Đạt đỉnh năng lượng cao nhất ở đoạn kết' },
+    ];
   } else if (resolvedStyle === 'minimal') {
-    // Minimal: clean 2-section underscore (no jarring breaks)
     const s1 = Math.max(bar, snapBar(D * 0.3));
     sections = [
       { id: uid(), name: 'Mở nhẹ nhàng', start: 0, end: s1, energy: 0.3, description: 'Nền sạch, mở ấm áp cho lời thoại' },
       { id: uid(), name: 'Duy trì êm mượt', start: s1, end: D, energy: 0.52, description: 'Giữ nhịp tinh tế 2–3 lớp, không gây giật mình' },
     ];
   } else if (resolvedStyle === 'emotional') {
-    // Emotional: flowing 3-act narrative (no harsh hits/whooshes!)
     const s1 = Math.max(bar, snapBar(D * 0.3));
     const s2 = Math.max(s1 + bar, snapBar(D * 0.72));
     sections = [
@@ -749,7 +1121,6 @@ export function composeOfflineMusic(
       { id: uid(), name: 'Lắng đọng kết', start: s2, end: D, energy: 0.36, description: 'Dịu dần êm ái, giữ trọn dư âm' },
     ];
   } else if (resolvedStyle === 'modern') {
-    // Modern: crisp 3-part electronic groove
     const s1 = Math.max(bar, snapBar(D * 0.2));
     const s2 = Math.max(s1 + bar, snapBar(D * 0.62));
     sections = [
@@ -758,7 +1129,6 @@ export function composeOfflineMusic(
       { id: uid(), name: 'Bùng nhịp cuối', start: s2, end: D, energy: 0.88, description: 'Đẩy đủ trống & motif hiện đại' },
     ];
   } else if (resolvedStyle === 'tension') {
-    // Tension: 3-part pressure cooker
     const s1 = Math.max(bar, snapBar(D * 0.28));
     const s2 = Math.max(s1 + bar, snapBar(D * 0.72));
     sections = [
@@ -767,7 +1137,6 @@ export function composeOfflineMusic(
       { id: uid(), name: 'Đỉnh kịch tính', start: s2, end: D, energy: 0.9, description: 'Riser nén đỉnh & cú chốt trầm bất ngờ' },
     ];
   } else if (D >= 22) {
-    // Cinematic Trailer: 4-act epic arc
     const s1 = Math.max(bar, snapBar(D * 0.22));
     const s2 = Math.max(s1 + bar, snapBar(D * 0.52));
     const s3 = Math.max(s2 + bar, snapBar(D * 0.7));
@@ -787,9 +1156,16 @@ export function composeOfflineMusic(
 
   function pick(
     roles: SoundRole[],
-    filterOpts?: { maxDur?: number; allowedTiers?: HarmonicTier[]; requireBpmMatch?: boolean; preferSwell?: boolean; softOnly?: boolean }
+    filterOpts?: {
+      maxDur?: number;
+      allowedTiers?: HarmonicTier[];
+      requireBpmMatch?: boolean;
+      preferSwell?: boolean;
+      softOnly?: boolean;
+      requireSpecKeys?: string[];
+    }
   ): SoundItem | null {
-    let cands = items.filter((it) => {
+    let cands = activeItems.filter((it) => {
       if (!roles.includes(soundRoleOf(it))) return false;
       if (!isKeyCompatible(it, key)) return false;
       if (filterOpts?.maxDur && it.duration > filterOpts.maxDur + 0.3) return false;
@@ -799,10 +1175,13 @@ export function composeOfflineMusic(
         const nm = `${it.name} ${it.category}`.toLowerCase();
         if (/(whoosh|whip|slam|crash|metal|glitch|explosion|braam|boom)/.test(nm)) return false;
       }
+      if (filterOpts?.requireSpecKeys && filterOpts.requireSpecKeys.length > 0) {
+        if (!filterOpts.requireSpecKeys.some((k) => itemMatchesSpecKey(it, k))) return false;
+      }
       return true;
     });
-    if (cands.length === 0 && filterOpts?.maxDur && !filterOpts.softOnly) {
-      cands = items.filter(
+    if (cands.length === 0 && filterOpts?.maxDur && !filterOpts.softOnly && !filterOpts.requireSpecKeys) {
+      cands = activeItems.filter(
         (it) =>
           roles.includes(soundRoleOf(it)) &&
           isKeyCompatible(it, key) &&
@@ -816,18 +1195,20 @@ export function composeOfflineMusic(
     const pool = nonRepeated.length > 0 ? nonRepeated : basePool;
     const scored = pool
       .map((it) => {
+        const promptScore = promptRelevanceScore(it, intent);
         const stScore = styleKeywordScore(it, policy);
         const ear = acousticAffinity(it, resolvedStyle, intent);
         const bpmBonus = it.bpm ? (isBpmCompatible(it.bpm, bpm) ? 2.4 : canPitchFreeStretch(it) ? 1.0 : -2.5) : 0;
         const swellBonus = filterOpts?.preferSwell && it.profile?.envelope === 'swell' ? 1.5 : 0;
         const repeatPenalty = recentlyUsed.has(it.id) ? -9.0 : 0;
-        let sc = stScore + ear + bpmBonus + swellBonus + repeatPenalty + Math.random() * 3.0;
+        let sc = promptScore + stScore + ear + bpmBonus + swellBonus + repeatPenalty + Math.random() * 2.2;
         if (opts.preferAdded !== false && hasBoth && it.id.startsWith('my:')) sc += 1.2;
         return { it, sc };
       })
       .sort((a, b) => b.sc - a.sc);
-    const topK = scored.slice(0, Math.min(4, scored.length));
-    const chosen = topK[Math.floor(Math.random() * topK.length)].it;
+    const bestSc = scored[0].sc;
+    const closeTop = scored.filter((r) => r.sc >= bestSc - 3.2).slice(0, 4);
+    const chosen = closeTop[Math.floor(Math.random() * closeTop.length)].it;
     used.add(chosen.id);
     return chosen;
   }
@@ -914,7 +1295,7 @@ export function composeOfflineMusic(
   }
   const climaxSec = sections[climaxIdx];
   const preDropCut =
-    policy.sfx.allowClimaxHit && climaxSec.energy >= 0.8 && climaxSec.start >= bar * 2
+    effectiveSfx.allowClimaxHit && climaxSec.energy >= 0.8 && climaxSec.start >= bar * 2
       ? Math.max(0, climaxSec.start - beat * PHRASING_AND_ORCHESTRATION_RULES.preDropSilenceBeats)
       : null;
 
@@ -1000,28 +1381,32 @@ export function composeOfflineMusic(
     }
   }
 
-  // Pick style-compliant Rhythm, Drums, and Texture ONLY if StylePolicy allows them!
-  const pulseTrack = policy.allowPulse
+  // Pick Prompt- & Style-compliant Rhythm, Drums, and Texture!
+  const pulseTrack = allowPulse
     ? pick(['rhythm'], { allowedTiers: ['pulse', 'atonal'], requireBpmMatch: true })
     : null;
-  const drumTrack = policy.allowDrums
+  const drumTrack = allowDrums
     ? pick(['drumLoop'], { allowedTiers: ['atonal'], requireBpmMatch: false }) || pick(['drumLoop'], { requireBpmMatch: true })
     : null;
+  // If user explicitly requested a texture (clock/rain/wind/heartbeat/vinyl/fire/ocean), match THAT exact sound first!
   const textureTrack =
-    !lockedRoles.has('texture') && (policy.allowTexture || intent.wantsClock)
-      ? pick(['texture'], { allowedTiers: ['atonal', 'pedal'], softOnly: resolvedStyle === 'emotional' })
+    !lockedRoles.has('texture') && allowTexture
+      ? (intent.requestedTextures.length > 0
+          ? pick(['texture', 'pad'], { requireSpecKeys: intent.requestedTextures })
+          : null) || pick(['texture'], { allowedTiers: ['atonal', 'pedal'], softOnly: resolvedStyle === 'emotional' })
       : null;
 
   let sfxCount = 0;
 
-  // STEP D: Compose sections obeying StylePolicy (strict SFX budget — zero out-of-place whooshes/booms!)
+  // STEP D: Compose sections obeying BOTH the user's Prompt Arc AND StylePolicy!
   sections.forEach((sec, idx) => {
     const isClimax = idx === climaxIdx && sec.energy >= 0.72;
     const isQuietBreak = idx > 0 && sec.energy <= 0.4;
+    const isHighEnergyOpen = idx === 0 && sec.energy >= 0.65;
     const spanEnd = preDropCut != null && idx === climaxIdx - 1 ? preDropCut : sec.end;
 
     if (heroMotif) {
-      if (idx === 0) {
+      if (idx === 0 && !isHighEnergyOpen) {
         addTiledLoop(
           heroMotif,
           sec.start,
@@ -1031,6 +1416,16 @@ export function composeOfflineMusic(
           { lpfHz: resolvedStyle === 'modern' ? 4800 : 2600, lpfEndHz: 8200, pan: -0.14 },
           true
         );
+      } else if (isHighEnergyOpen) {
+        addTiledLoop(
+          heroMotif,
+          sec.start,
+          spanEnd,
+          0.74,
+          `🎼 Chủ đề chính (${heroMotif.name}) — vào mạnh năng động ngay từ đầu theo yêu cầu.`,
+          { pan: -0.12 },
+          true
+        );
       } else if (isQuietBreak) {
         const breathEnd = Math.min(spanEnd, sec.start + Math.max(bar, (spanEnd - sec.start) * 0.72));
         addTiledLoop(
@@ -1038,7 +1433,7 @@ export function composeOfflineMusic(
           sec.start,
           breathEnd,
           0.5,
-          `🎼 Chủ đề chính dịu xuống mượt mà (${resolvedStyle === 'emotional' ? 'lắng đọng kết' : 'khoảng thở'}).`,
+          `🎼 Chủ đề chính dịu xuống mượt mà (${resolvedStyle === 'emotional' || intent.arcType === 'fade_out' ? 'lắng đọng kết' : 'khoảng trầm lắng'}).`,
           { lpfHz: 8800, lpfEndHz: 2600, pan: -0.16, reverbSend: 0.34 },
           true
         );
@@ -1076,31 +1471,42 @@ export function composeOfflineMusic(
       );
     }
 
-    if (textureTrack && (resolvedStyle === 'tension' ? idx <= 1 : idx === 0 || isQuietBreak)) {
+    const playTextureHere =
+      intent.requestedTextures.length > 0
+        ? !isClimax || intent.requestedTextures.includes('rain') || intent.requestedTextures.includes('vinyl') || resolvedStyle === 'tension'
+        : resolvedStyle === 'tension'
+        ? idx <= 1
+        : idx === 0 || isQuietBreak;
+    if (textureTrack && playTextureHere) {
       addTiledLoop(
         textureTrack,
         sec.start,
         spanEnd,
-        resolvedStyle === 'tension' ? 0.46 : 0.3,
-        `${sec.name}: kết cấu không gian ${textureTrack.name}.`,
+        intent.requestedTextures.length > 0 ? 0.44 : resolvedStyle === 'tension' ? 0.46 : 0.3,
+        `${sec.name}: ${intent.requestedTextures.length > 0 ? 'âm thanh theo yêu cầu' : 'kết cấu không gian'} ${textureTrack.name}.`,
         { pan: 0.3 }
       );
     }
 
-    if (drumTrack && (resolvedStyle === 'modern' ? idx >= 1 && !isQuietBreak : isClimax)) {
+    const playDrumsHere =
+      isClimax ||
+      (isHighEnergyOpen && !isQuietBreak) ||
+      (resolvedStyle === 'modern' && idx >= 1 && !isQuietBreak) ||
+      (intent.wantsDrums && !isQuietBreak && sec.energy >= 0.6);
+    if (drumTrack && playDrumsHere) {
       addTiledLoop(
         drumTrack,
         sec.start,
         spanEnd,
-        resolvedStyle === 'modern' && !isClimax ? 0.68 : 0.78,
+        isClimax ? 0.78 : 0.66,
         `${sec.name}: trống ${drumTrack.name} chuẩn nhịp ${bpm} BPM.`,
         { pan: 0 }
       );
     }
 
-    // STRICT SFX POLICY: Only add SFX when the genre explicitly permits it!
-    if (idx > 0 && isClimax && sfxCount < policy.sfx.maxSfxTotal) {
-      if (policy.sfx.allowClimaxRiser) {
+    // STRICT SFX POLICY + PROMPT OVERRIDES
+    if (idx > 0 && isClimax && sfxCount < effectiveSfx.maxSfxTotal) {
+      if (effectiveSfx.allowClimaxRiser) {
         const r = pick(['riser'], { maxDur: sec.start, preferSwell: true });
         if (r) {
           const peak = riserPeakOf(r);
@@ -1118,7 +1524,7 @@ export function composeOfflineMusic(
           }
         }
       }
-      if (policy.sfx.allowClimaxHit && sfxCount < policy.sfx.maxSfxTotal) {
+      if (effectiveSfx.allowClimaxHit && sfxCount < effectiveSfx.maxSfxTotal) {
         const h = pick(['hit', 'drumHit'], { maxDur: 6 });
         if (h) {
           const chAtHit = chordStepAt(sec.start);
@@ -1136,8 +1542,8 @@ export function composeOfflineMusic(
           sfxCount++;
         }
       }
-    } else if (idx > 0 && policy.sfx.allowTransitionSwell && sfxCount < policy.sfx.maxSfxTotal) {
-      const tr = pick(['transition'], { maxDur: 4.5, softOnly: policy.sfx.softSwellOnly });
+    } else if (idx > 0 && effectiveSfx.allowTransitionSwell && sfxCount < effectiveSfx.maxSfxTotal) {
+      const tr = pick(['transition'], { maxDur: 4.5, softOnly: effectiveSfx.softSwellOnly });
       if (tr) {
         const center = transitionCenterOf(tr);
         addLane(
@@ -1154,7 +1560,7 @@ export function composeOfflineMusic(
     }
   });
 
-  if (intent.wantsLogoEnd && policy.sfx.allowClimaxHit && sfxCount < policy.sfx.maxSfxTotal) {
+  if (intent.wantsLogoEnd && effectiveSfx.allowClimaxHit && sfxCount < effectiveSfx.maxSfxTotal) {
     const endHit = pick(['hit', 'drumHit'], { maxDur: 5 });
     if (endHit) {
       const pos = Math.max(0, snapBar(D - Math.min(2.2, endHit.duration)) || D - Math.min(2.2, endHit.duration));
@@ -1173,13 +1579,14 @@ export function composeOfflineMusic(
     }
   }
 
-  // Blend personal library item ONLY if it fits the style's allowed roles (never force an unfitting SFX!)
+  // Blend personal library item ONLY if it fits the prompt & style's allowed roles (never violate user prohibitions!)
   if (opts.preferAdded !== false && hasBoth && !lanes.some((l) => l.itemID.startsWith('my:'))) {
-    const allowedBlendRoles: SoundRole[] = ['pad', 'texture'];
-    if (policy.allowPulse) allowedBlendRoles.push('rhythm');
-    if (policy.allowDrums) allowedBlendRoles.push('drumLoop');
-    if (policy.sfx.allowClimaxHit) allowedBlendRoles.push('hit', 'drumHit');
-    const addedPool = items.filter(
+    const allowedBlendRoles: SoundRole[] = ['pad'];
+    if (allowTexture) allowedBlendRoles.push('texture');
+    if (allowPulse) allowedBlendRoles.push('rhythm');
+    if (allowDrums) allowedBlendRoles.push('drumLoop');
+    if (effectiveSfx.allowClimaxHit && sfxCount < effectiveSfx.maxSfxTotal) allowedBlendRoles.push('hit', 'drumHit');
+    const addedPool = activeItems.filter(
       (i) =>
         i.id.startsWith('my:') &&
         isKeyCompatible(i, key) &&
@@ -1197,20 +1604,21 @@ export function composeOfflineMusic(
   const chordNames = formatChordProgressionNames(key, prog);
   const motifNote = heroMotif ? ` · Chủ đề: ${heroMotif.name}` : '';
   const refNote = ref ? ' · Bám bài mẫu' : '';
+  const arcNote = intent.arcType !== 'auto' ? ` · ${intent.arcLabel}` : '';
   const chordBadge = usedTwelveToneProgression ? `${chordNames} (${prog.viName})` : `${keyName(key)} · ${policy.viLabel}`;
 
   return {
     id: uid(),
     title: `${policy.viLabel} – ${pitchName(key.root)}${key.mode === 'minor' ? 'm' : ''}`,
-    summary: `${usedTwelveToneProgression ? `Hòa âm ${chordNames} · ` : ''}${policy.viLabel}${motifNote}${refNote} · ${bpm} BPM · ${finalized.length} lớp (${sfxCount === 0 ? 'thuần nhạc không chèn SFX gắt' : `${sfxCount} điểm nhấn SFX`}).`,
+    summary: `${usedTwelveToneProgression ? `Hòa âm ${chordNames} · ` : ''}${policy.viLabel}${motifNote}${arcNote}${refNote} · ${bpm} BPM · ${finalized.length} lớp (${sfxCount === 0 ? 'thuần nhạc không chèn SFX gắt' : `${sfxCount} điểm nhấn SFX`}).`,
     key,
     bpm,
     duration: D,
     sections,
     lanes: finalized,
-    reverbPreset: policy.defaultReverb,
+    reverbPreset: intent.horror ? 'cavern' : policy.defaultReverb,
     chordProgression: chordBadge,
-    engine: ref ? 'Rule Engine v4 · Reference' : `Rule Engine v4 · ${policy.viLabel}`,
+    engine: ref ? 'Rule Engine v5 · Reference' : `Rule Engine v5 · ${policy.viLabel}`,
     prompt,
   };
 }
@@ -1427,9 +1835,13 @@ function buildCatalog(
   if (queryOpts?.style === 'emotional') ['emotional', 'piano', 'strings', 'warm'].forEach((t) => wantTags.add(t));
   if (queryOpts?.style === 'tension') ['tense', 'dark', 'eerie', 'clock'].forEach((t) => wantTags.add(t));
 
+  // Filter out sounds forbidden by the user's prompt (no drums / no SFX / no human voice) before building Cloud AI catalog
+  const catalogSource = intent ? items.filter((it) => !isDisallowedByIntent(it, intent)) : items;
+  const workingItems = catalogSource.length >= 4 ? catalogSource : items;
+
   let pool: SoundItem[];
-  if (items.length <= maxItems) {
-    pool = items;
+  if (workingItems.length <= maxItems) {
+    pool = workingItems;
   } else {
     // Score every item across the entire 4,000+ library and fill balanced per-role quotas with diversity jitter
     const scoredByRole = new Map<SoundRole, Array<{ it: SoundItem; sc: number }>>();
@@ -1437,10 +1849,11 @@ function buildCatalog(
     for (const r of allRoles) scoredByRole.set(r, []);
 
     const targetBpm = queryOpts?.targetBpm ?? intent?.bpm ?? 120;
-    for (const it of items) {
+    for (const it of workingItems) {
       const role = soundRoleOf(it);
       const tags = soundTagsOf(it);
       let sc = Math.random() * 2.2; // Fresh variety every generation!
+      if (intent) sc += promptRelevanceScore(it, intent);
       for (const tg of tags) {
         if (wantTags.has(tg)) sc += 2.4;
       }
@@ -1811,10 +2224,26 @@ export async function composeCloudMusic(opts: {
     minimal: 'STYLE: Minimal Clean Underscore — restrained 5–8 layers, voice-over friendly (keep mid-high uncluttered), warm LPF on pads.',
   };
 
+  const intent = parsePromptIntent(opts.prompt);
   let constraints = `Target duration: ${Math.round(opts.duration)} seconds.`;
   if (opts.forcedKey) constraints += ` Key MUST be ${pitchName(opts.forcedKey.root)} ${opts.forcedKey.mode}.`;
+  else if (intent.explicitKey) constraints += ` Key MUST be ${pitchName(intent.explicitKey.root)} ${intent.explicitKey.mode} (explicitly requested by user).`;
+  else if (intent.modeExplicit) constraints += ` Key mode MUST be ${intent.mode} to match the user's mood.`;
   if (opts.forcedBPM) constraints += ` BPM MUST be ${opts.forcedBPM}.`;
+  else if (intent.bpm) constraints += ` Preferred BPM around ${intent.bpm}.`;
   if (opts.style && opts.style !== 'auto') constraints += ` ${styleDirections[opts.style]}`;
+  if (intent.requestedLabels.length > 0) {
+    constraints += ` MUST PRIORITIZE THESE REQUESTED INSTRUMENTS/SOUNDS: [${intent.requestedLabels.join(', ')}].`;
+  }
+  if (intent.avoidedLabels.length > 0) {
+    constraints += ` STRICTLY FORBIDDEN (DO NOT USE): [${intent.avoidedLabels.join(', ')}].`;
+  }
+  if (intent.arcType !== 'auto') {
+    constraints += ` REQUIRED STRUCTURAL ARC: ${intent.arcLabel} (follow this exact energy progression across sections!).`;
+  }
+  if (intent.wantsLogoEnd) {
+    constraints += ` ENDING: Must finish with a clean final Impact/Hit near the end for logo reveal.`;
+  }
   if (opts.referenceAnalysis?.sections && opts.referenceAnalysis.sections.length >= 2) {
     const refSec = opts.referenceAnalysis.sections
       .map((s) => `${s.name} [${s.start}s-${s.end}s energy=${Math.round(s.energy * 100)}%]`)
@@ -1862,6 +2291,7 @@ export async function composeCloudMusic(opts: {
   for (const l of plan.layers || []) {
     const it = map.get(String(l.sound_id || l.id || ''));
     if (!it) continue;
+    if (isDisallowedByIntent(it, intent)) continue;
     const start = Math.max(0, Number(l.start ?? l.offset ?? 0));
     if (start >= D - 0.2) continue;
     const rate = canPitchFreeStretch(it) && it.bpm ? computeBpmSyncRate(it.bpm, bpm, it) : 1.0;

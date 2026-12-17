@@ -16,7 +16,15 @@ import { FileMetaCache, ScanCacheStats, scanLibrary, scanPersonalFolder } from '
 import { detectHumanVoice } from './src/core/voiceFilter';
 import { analyzeWavBuffer } from './src/core/audioEar';
 import { analyzeMonoSamples } from './src/core/keyDetector';
-import { composeOfflineMusic, composeOfflineVideoSFX, harmonicTierOf, normalizeDeepSeekKey, normalizeOpenAIKey } from './src/core/composer';
+import {
+  composeOfflineMusic,
+  composeOfflineVideoSFX,
+  harmonicTierOf,
+  normalizeDeepSeekKey,
+  normalizeOpenAIKey,
+  parsePromptIntent,
+  resolveAutoStyleFromIntent,
+} from './src/core/composer';
 import { CHORD_PROGRESSIONS, resolveChordKeyOverride } from './src/core/musicRules';
 import { buildFCPXML } from './src/core/fcpxml';
 
@@ -212,7 +220,57 @@ try {
   if (!secondEmo.lanes.some((l) => !firstSet.has(l.itemID))) {
     throw new Error('excludeItemIds did not encourage alternative sound selection!');
   }
-  console.log('✓ [3/6] Rule Engine v4 (12-Tone Chords + Style SFX Policy + Variety + Zero-Detune + Lock) OK:', progArr.chordProgression);
+  // Verify Prompt-First Brain v5:
+  // (a) Default action trailer prompt with "có đoạn trầm lắng ở giữa" must resolve to 'cinematic' (NOT 'emotional'!) and build quiet-middle arc
+  const trailerIntent = parsePromptIntent('Intro 30 giây hành động dồn dập, có đoạn trầm lắng ở giữa rồi bùng nổ cao trào, kết bằng cú hit hiện logo');
+  if (resolveAutoStyleFromIntent(trailerIntent) !== 'cinematic') {
+    throw new Error('Action trailer prompt misrouted to: ' + resolveAutoStyleFromIntent(trailerIntent));
+  }
+  if (trailerIntent.arcType !== 'quiet_middle_climax') {
+    throw new Error('Expected quiet_middle_climax arc, got: ' + trailerIntent.arcType);
+  }
+  // (b) Negation handling: "không có trống, không cú hit, piano buồn có tiếng mưa, tông Dm 45 giây"
+  const negIntent = parsePromptIntent('Nhạc nền 45 giây piano buồn có tiếng mưa rơi, tông Dm, không có trống, không cú hit, dịu dần về cuối');
+  if (!negIntent.forbidDrums || !negIntent.forbidHits || negIntent.wantsLogoEnd) {
+    throw new Error('Negation parsing failed: ' + JSON.stringify({ forbidDrums: negIntent.forbidDrums, forbidHits: negIntent.forbidHits, wantsLogoEnd: negIntent.wantsLogoEnd }));
+  }
+  if (!negIntent.requestedInstruments.includes('piano') || !negIntent.requestedTextures.includes('rain')) {
+    throw new Error('Failed to extract requested piano/rain from prompt');
+  }
+  if (!negIntent.explicitKey || negIntent.explicitKey.root !== 2 || negIntent.explicitKey.mode !== 'minor') {
+    throw new Error('Failed to parse explicit key Dm: ' + JSON.stringify(negIntent.explicitKey));
+  }
+  if (negIntent.duration !== 45 || !negIntent.durationExplicit) {
+    throw new Error('Failed to parse explicit 45s duration');
+  }
+  // (c) Verify Composer strictly obeys "không trống, không SFX" + picks Piano & excludes Human-Voice SFX
+  const rainItem = { ...personalItems[0], id: 'my:rain-1', name: 'Soft Rain Ambience', category: 'Ambience', hasHumanVoice: false };
+  const drumItem = { ...personalItems[0], id: 'my:drum-1', name: 'Heavy War Drums 120bpm', category: 'Drums', bpm: 120, isOneShot: false, hasHumanVoice: false };
+  const synthRiff = { ...personalItems[2], id: 'my:synth-1', name: 'Neon Synth Riff Am 120bpm', category: 'Music', hasHumanVoice: false };
+  const strictPool = [...allItems, rainItem, drumItem, synthRiff];
+  const strictArr = composeOfflineMusic(
+    'Nhạc nền 30 giây piano buồn có tiếng mưa rơi, không có trống, không SFX',
+    strictPool,
+    { duration: 30, style: 'cinematic' }
+  );
+  const strictById = new Map(strictPool.map((x) => [x.id, x]));
+  if (strictArr.lanes.some((l) => l.itemID === drumItem.id)) {
+    throw new Error('Composer used drums even though prompt said "không có trống"!');
+  }
+  if (strictArr.lanes.some((l) => isHarshSfx(l.itemID))) {
+    throw new Error('Composer injected SFX even though prompt said "không SFX"!');
+  }
+  if (strictArr.lanes.some((l) => strictById.get(l.itemID)?.hasHumanVoice)) {
+    throw new Error('Composer injected human-voice SFX into instrumental music!');
+  }
+  if (!strictArr.lanes.some((l) => l.itemID === rainItem.id)) {
+    throw new Error('Composer did not include explicitly requested rain ambience!');
+  }
+  if (!strictArr.lanes.some((l) => (strictById.get(l.itemID)?.name || '').toLowerCase().includes('piano'))) {
+    throw new Error('Composer did not prioritize explicitly requested piano!');
+  }
+
+  console.log('✓ [3/6] Prompt-First Brain v5 (Instruments + Negations + Arcs + 12-Tone + Variety + Voice-Guard) OK:', progArr.chordProgression);
 
   const videoArr = composeOfflineVideoSFX({
     filePath: 'C:\\\\Videos\\\\demo.mp4',

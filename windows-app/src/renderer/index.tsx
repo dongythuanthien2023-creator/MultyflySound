@@ -442,7 +442,7 @@ const App: React.FC = () => {
     if (isSnapshotMode) {
       const demo = buildSnapshotDemoState();
       setBoot({
-        version: '1.3.0',
+        version: '1.3.1',
         build: 12,
         githubRepo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
         dropboxLibraryUrl:
@@ -2406,7 +2406,7 @@ const App: React.FC = () => {
                 <span>🔄</span>
                 <span>Kiểm tra cập nhật…</span>
               </span>
-              <span className="nav-badge">v{boot?.version || '1.3.0'}</span>
+              <span className="nav-badge">v{boot?.version || '1.3.1'}</span>
             </button>
           </div>
         </aside>
@@ -2949,8 +2949,15 @@ const App: React.FC = () => {
                 <textarea
                   className="prompt-textarea"
                   value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  placeholder="Mô tả cảm xúc, bối cảnh, thời lượng… (vd: Intro 30 giây hành động kịch tính, lắng ở giữa rồi bùng nổ cao trào hiện logo)"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPrompt(val);
+                    const parsed = parsePromptIntent(val);
+                    if (parsed.durationExplicit) {
+                      setComposeDuration(Math.max(10, Math.min(120, parsed.duration)));
+                    }
+                  }}
+                  placeholder="Mô tả cảm xúc, nhạc cụ, diễn biến, thời lượng… (vd: Nhạc nền 45 giây piano buồn có tiếng mưa rơi, không trống, dịu dần về cuối)"
                 />
 
                 <div className="preset-chips">
@@ -2960,8 +2967,9 @@ const App: React.FC = () => {
                       className="preset-chip"
                       onClick={() => {
                         setPrompt(p.prompt);
+                        setRecentUsedItemIds([]);
                         const parsed = parsePromptIntent(p.prompt);
-                        setComposeDuration(parsed.duration);
+                        setComposeDuration(Math.max(10, Math.min(120, parsed.duration)));
                       }}
                     >
                       {p.icon} {p.title}
@@ -2969,15 +2977,46 @@ const App: React.FC = () => {
                   ))}
                 </div>
 
-                {intentPreview.matched.length > 0 && (
+                {(intentPreview.matched.length > 0 ||
+                  intentPreview.requestedLabels.length > 0 ||
+                  intentPreview.avoidedLabels.length > 0 ||
+                  intentPreview.explicitKey ||
+                  intentPreview.arcType !== 'auto') && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}>
-                    <span style={{ color: 'var(--text-muted)' }}>Hiểu là:</span>
+                    <span style={{ color: 'var(--text-muted)' }}>AI hiểu yêu cầu:</span>
                     {intentPreview.matched.map((t) => (
-                      <span key={t} className="tag-pill gold">
+                      <span key={`m:${t}`} className="tag-pill gold">
                         {t}
                       </span>
                     ))}
-                    <span className="tag-pill">Gợi ý: {intentPreview.mode === 'minor' ? 'Thứ (Minor)' : 'Trưởng (Major)'}</span>
+                    {intentPreview.requestedLabels.map((lbl) => (
+                      <span key={`r:${lbl}`} className="tag-pill cyan">
+                        🎵 {lbl}
+                      </span>
+                    ))}
+                    {intentPreview.avoidedLabels.map((lbl) => (
+                      <span
+                        key={`a:${lbl}`}
+                        className="tag-pill"
+                        style={{ borderColor: 'rgba(255,107,107,0.45)', color: '#ff9b9b', background: 'rgba(255,107,107,0.1)' }}
+                      >
+                        🚫 {lbl}
+                      </span>
+                    ))}
+                    {intentPreview.explicitKey && (
+                      <span className="tag-pill gold">🔑 Tông {keyShortName(intentPreview.explicitKey)}</span>
+                    )}
+                    {intentPreview.bpm && (
+                      <span className="tag-pill">⏱ {intentPreview.bpm} BPM</span>
+                    )}
+                    {intentPreview.arcType !== 'auto' && (
+                      <span className="tag-pill">📐 {intentPreview.arcLabel}</span>
+                    )}
+                    {!intentPreview.explicitKey && (
+                      <span className="tag-pill">
+                        Gợi ý: {intentPreview.mode === 'minor' ? 'Thứ (Minor)' : 'Trưởng (Major)'}
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -4617,7 +4656,7 @@ const App: React.FC = () => {
             <div className="provider-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.3.0'}</div>
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.3.1'}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                     Nguồn phát hành chính thức: github.com/{boot?.githubRepo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound'}
                   </div>
