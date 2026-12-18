@@ -1,8 +1,9 @@
-import { analyzeReferenceStructure } from '../core/audioEar';
+import { analyzeAudioProfile, analyzeReferenceStructure } from '../core/audioEar';
 import { analyzeMonoSamples } from '../core/keyDetector';
 import { MixRoleCategory, STUDIO_MIXING_MATRIX } from '../core/musicRules';
 import { computeTrackEnergyLandmarks, TrackEnergyAnalysis } from '../core/smartTrack';
 import {
+  AudioProfile,
   formatTimePrecise,
   MixPreset,
   ReferenceAnalysis,
@@ -35,6 +36,8 @@ export interface MixLaneSpec {
   mixRole?: MixRoleCategory;
   /** Peak time (seconds) inside clip for smooth ducking on Whoosh/Transition/Riser peaks */
   peakTime?: number;
+  /** Play trimmed clip reversed (for Reverse+Forward SFX mirrors & Music Ghost Swells) */
+  reversed?: boolean;
 }
 
 export interface MixOptions {
@@ -887,7 +890,24 @@ class BrowserAudioEngine {
       const bufStartSec = trimStart + (rel >= 0 ? 0 : -rel * rate);
 
       const src = ctx.createBufferSource();
-      src.buffer = buf;
+      let effectiveBufStart = bufStartSec;
+      if (lane.reversed) {
+        const sr = buf.sampleRate;
+        const startSample = Math.max(0, Math.min(buf.length - 1, Math.floor(trimStart * sr)));
+        const sliceSamples = Math.max(64, Math.min(buf.length - startSample, Math.ceil(playLen * rate * sr)));
+        const revBuf = ctx.createBuffer(buf.numberOfChannels, sliceSamples, sr);
+        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+          const inp = buf.getChannelData(ch);
+          const outp = revBuf.getChannelData(ch);
+          for (let i = 0; i < sliceSamples; i++) {
+            outp[i] = inp[startSample + sliceSamples - 1 - i];
+          }
+        }
+        src.buffer = revBuf;
+        effectiveBufStart = rel >= 0 ? 0 : Math.min(Math.max(0, revBuf.duration - 0.02), -rel * rate);
+      } else {
+        src.buffer = buf;
+      }
       src.playbackRate.value = rate;
 
       let tail: AudioNode = src;
@@ -1007,7 +1027,7 @@ class BrowserAudioEngine {
         auxNodes.push(sendGain);
       }
 
-      src.start(segCtxStart, bufStartSec, segDur * rate);
+      src.start(segCtxStart, effectiveBufStart, segDur * rate);
       sources.push(src);
     }
 
@@ -1114,6 +1134,38 @@ class BrowserAudioEngine {
     this.onStateChange?.();
   }
 
+  /**
+   * Universal Audio Ear decoder (v1.5): decodes ANY audio format (WAV/MP3/M4A/FLAC/OGG)
+   * without retaining PCM in bufferCache, extracting exact peakTime, harshness, brightness,
+   * and (for full music tracks) real Key, BPM, beatPhase, introEnergy, quietTime, and climaxTime.
+   */
+  async analyzeFileProfile(filePath: string, isFullTrack: boolean): Promise<AudioProfile | null> {
+    try {
+      const bytes = await window.fcxpAPI.readFileBuffer(filePath);
+      if (!bytes || bytes.byteLength < 128) return null;
+      const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      const ctx = this.getContext();
+      const buf = await ctx.decodeAudioData(ab.slice(0));
+      const ch0 = buf.getChannelData(0);
+      const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+      const targetSr = 11025;
+      const ratio = Math.max(1, Math.floor(buf.sampleRate / targetSr));
+      const effSr = buf.sampleRate / ratio;
+      const maxSec = isFullTrack ? 180 : 32;
+      const maxSamples = Math.min(ch0.length, Math.floor(buf.sampleRate * maxSec));
+      const outLen = Math.floor(maxSamples / ratio);
+      if (outLen < 64) return null;
+      const mono = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const idx = i * ratio;
+        mono[i] = ch1 ? 0.5 * (ch0[idx] + ch1[idx]) : ch0[idx];
+      }
+      return analyzeAudioProfile(mono, effSr, { isFullTrack });
+    } catch {
+      return null;
+    }
+  }
+
   async analyzeTrackForSmartCut(filePath: string): Promise<TrackEnergyAnalysis> {
     const cached = this.smartTrackCache.get(filePath);
     if (cached) return cached;
@@ -1133,6 +1185,21 @@ class BrowserAudioEngine {
     const analysis = computeTrackEnergyLandmarks(mono, effSr, keyRes.key, keyRes.bpm ?? 120);
     this.smartTrackCache.set(filePath, analysis);
     return analysis;
+  }
+
+  /** Renders a single reversed/processed lane into a standalone 24-bit WAV for FCPXML sidecar export */
+  async renderSingleLaneWavBytes(lane: MixLaneSpec, sampleRate = 48000): Promise<Uint8Array> {
+    const solo: MixLaneSpec = {
+      ...lane,
+      offset: 0,
+      volume: 1.0,
+      duckByImpacts: false,
+    };
+    return this.renderMixToWavBytes([solo], sampleRate, {
+      reverbPreset: lane.reverbSend && lane.reverbSend > 0.25 ? this.reverbPreset : 'none',
+      autoDuck: false,
+      mixPreset: 'raw',
+    });
   }
 
   // Offline 24-bit / 48 kHz WAV Mix Renderer with full DSP Chain (EQ + Pan + Ducking + Reverb + Peak Limiter)

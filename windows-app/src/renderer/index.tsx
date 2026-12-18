@@ -4,6 +4,7 @@ import {
   AIEngine,
   anyPath,
   Arrangement,
+  AudioProfile,
   availableRoots,
   camelotCode,
   categoryColor,
@@ -84,6 +85,8 @@ declare global {
         rootPath: string,
         personalRoots: string[]
       ) => Promise<{ hit: boolean; mainExists: boolean; items: SoundItem[] }>;
+      loadAudioEarCache: () => Promise<Record<string, AudioProfile>>;
+      saveAudioEarCache: (patch: Record<string, AudioProfile>) => Promise<boolean>;
       scanLibraries: (
         rootPath: string,
         personalRoots: string[],
@@ -100,7 +103,11 @@ declare global {
       chooseReferenceFile: () => Promise<string | null>;
       chooseVideoFile: () => Promise<string | null>;
       saveWavFile: (defaultName: string, bytes: Uint8Array) => Promise<string | null>;
-      saveFcpxmlFile: (defaultName: string, xmlContent: string) => Promise<string | null>;
+      saveFcpxmlFile: (
+        defaultName: string,
+        xmlContent: string,
+        sidecars?: Array<{ placeholder: string; fileName: string; bytes: Uint8Array }>
+      ) => Promise<string | null>;
       exportVideoWithSFX: (opts: {
         videoPath: string;
         defaultName: string;
@@ -333,6 +340,9 @@ const App: React.FC = () => {
   const [items, setItems] = useState<SoundItem[]>([]);
   const [mainExists, setMainExists] = useState<boolean>(false);
   const [isScanning, setIsScanning] = useState<boolean>(false);
+  const [earProgress, setEarProgress] = useState<{ done: number; total: number; running: boolean }>({ done: 0, total: 0, running: false });
+  const earCacheRef = useRef<Record<string, AudioProfile> | null>(null);
+  const isComposingRef = useRef<boolean>(false);
   const [syntheticPeaks, setSyntheticPeaks] = useState<Map<string, number[]>>(new Map());
 
   // Navigation & Filters
@@ -485,8 +495,8 @@ const App: React.FC = () => {
     if (isSnapshotMode) {
       const demo = buildSnapshotDemoState();
       setBoot({
-        version: '1.4.2',
-        build: 17,
+        version: '1.5.0',
+        build: 18,
         githubRepo: 'dongythuanthien2023-creator/MultyflySound',
         dropboxLibraryUrl:
           'https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0',
@@ -627,6 +637,138 @@ const App: React.FC = () => {
       unsub?.();
     };
   }, [isSnapshotMode, snapshotScenario]);
+
+  useEffect(() => {
+    isComposingRef.current = isComposing;
+  }, [isComposing]);
+
+  // Universal Background Audio Ear Indexer (v1.5): listens to BOTH Music Tracks & SFX once, caches permanently!
+  const itemIdsSignature = useMemo(
+    () => (items.length === 0 ? '' : `${items.length}|${items[0]?.id}|${items[items.length - 1]?.id}`),
+    [items]
+  );
+
+  useEffect(() => {
+    if (isSnapshotMode || items.length === 0 || !window.fcxpAPI?.loadAudioEarCache) return;
+    let cancelled = false;
+
+    (async () => {
+      if (!earCacheRef.current) {
+        try {
+          earCacheRef.current = (await window.fcxpAPI.loadAudioEarCache()) || {};
+        } catch {
+          earCacheRef.current = {};
+        }
+      }
+      if (cancelled) return;
+      const cache = earCacheRef.current;
+
+      // 1. Immediately hydrate all items with cached Audio Ear profiles (zero latency!)
+      let hydratedAny = false;
+      const snapshotItems = items.map((it) => {
+        const cachedProf = cache[it.id];
+        if (cachedProf && (!it.profile || it.profile.harshness == null)) {
+          hydratedAny = true;
+          return {
+            ...it,
+            profile: cachedProf,
+            bpm: it.bpm ?? cachedProf.detectedBpm,
+          };
+        }
+        return it;
+      });
+      if (hydratedAny && !cancelled) {
+        setItems(snapshotItems);
+      }
+
+      // 2. Build prioritized queue: Full Music Tracks first, then unique SFX (1 representative file per SoundItem)
+      const needsEar = (it: SoundItem): boolean => {
+        const p = cache[it.id] || it.profile;
+        const isFull = it.duration >= 40 && Object.keys(it.variants || {}).length < 2;
+        if (!p || p.harshness == null) return true;
+        if (isFull && (p.beatPhase == null || p.introEnergy == null)) return true;
+        return false;
+      };
+
+      const queue = snapshotItems
+        .filter((it) => !!anyPath(it) && needsEar(it))
+        .sort((a, b) => {
+          const aFull = a.duration >= 40 && Object.keys(a.variants || {}).length < 2 ? 0 : 1;
+          const bFull = b.duration >= 40 && Object.keys(b.variants || {}).length < 2 ? 0 : 1;
+          return aFull - bFull;
+        });
+
+      const totalCount = snapshotItems.length;
+      let doneCount = totalCount - queue.length;
+      if (queue.length === 0) {
+        setEarProgress({ done: totalCount, total: totalCount, running: false });
+        return;
+      }
+
+      setEarProgress({ done: doneCount, total: totalCount, running: true });
+      let pendingBatch: Record<string, AudioProfile> = {};
+      let batchSize = 0;
+
+      const flushBatch = async () => {
+        if (batchSize === 0) return;
+        const toSave = pendingBatch;
+        pendingBatch = {};
+        batchSize = 0;
+        Object.assign(cache, toSave);
+        if (!cancelled) {
+          setItems((prev) =>
+            prev.map((it) => {
+              const np = toSave[it.id];
+              return np ? { ...it, profile: np, bpm: it.bpm ?? np.detectedBpm } : it;
+            })
+          );
+          setEarProgress({ done: doneCount, total: totalCount, running: true });
+        }
+        try {
+          await window.fcxpAPI.saveAudioEarCache(toSave);
+        } catch {}
+      };
+
+      // Give UI 900ms breathing room after load before starting gentle background decoding
+      await new Promise((r) => setTimeout(r, 900));
+
+      for (const it of queue) {
+        if (cancelled) break;
+        // Pause politely while user is composing so CPU stays 100% dedicated to composition
+        while (isComposingRef.current && !cancelled) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        if (cancelled) break;
+
+        const fp = anyPath(it);
+        const isFull = it.duration >= 40 && Object.keys(it.variants || {}).length < 2;
+        if (fp) {
+          const prof = await audioEngine.analyzeFileProfile(fp, isFull);
+          if (prof) {
+            pendingBatch[it.id] = prof;
+            batchSize++;
+          }
+        }
+        doneCount++;
+        if (batchSize >= 18) {
+          await flushBatch();
+        } else if (doneCount % 8 === 0 && !cancelled) {
+          setEarProgress({ done: doneCount, total: totalCount, running: true });
+        }
+        // Polite 25ms idle yield so clicks, scrolling, and previews remain silky 60fps
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      await flushBatch();
+      if (!cancelled) {
+        setEarProgress({ done: totalCount, total: totalCount, running: false });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [itemIdsSignature, isSnapshotMode]);
 
   const rescanAll = useCallback(
     async (nextRoot: string, nextPersonal: string[]) => {
@@ -1110,6 +1252,7 @@ const App: React.FC = () => {
           isImpact: isImpactRole(role),
           mixRole,
           peakTime: it.profile?.peakTime,
+          reversed: l.reversed,
         });
       }
       return out;
@@ -1397,18 +1540,56 @@ const App: React.FC = () => {
 
   const handleExportFCPXML = async (lanesToExport = stack, includeVideo = false) => {
     const clips: FCPXMLClip[] = [];
+    const sidecars: Array<{ placeholder: string; fileName: string; bytes: Uint8Array }> = [];
+    let sidecarIdx = 0;
+    const hasReversed = lanesToExport.some((l) => !l.muted && l.reversed);
+    if (hasReversed) {
+      showToast('Đang render các lớp Đảo ngược (Reverse / Ghost Swell) kèm theo Timeline FCPXML…');
+    }
+
     for (const l of lanesToExport) {
       if (l.muted) continue;
       const it = itemsById.get(l.itemID);
       if (!it) continue;
       const res = resolveSound(it, projectKey, relativeMatch, l.keyOverride);
       if (!res.path) continue;
+      const effLen = effectiveLaneLength(l, it.duration);
+
+      if (l.reversed) {
+        const spec = buildMixSpecs([l])[0];
+        if (spec) {
+          try {
+            const wavBytes = await audioEngine.renderSingleLaneWavBytes(spec, 48000);
+            const placeholder = `__SIDECAR_URI_${sidecarIdx}__`;
+            const safeStem = it.name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'fx';
+            sidecars.push({
+              placeholder,
+              fileName: `${String(sidecarIdx + 1).padStart(2, '0')}_REV_${safeStem}.wav`,
+              bytes: wavBytes,
+            });
+            sidecarIdx++;
+            clips.push({
+              filePath: placeholder,
+              name: `${it.name} (Reverse)`,
+              offset: l.offset,
+              trimStart: 0,
+              length: effLen,
+              fileDuration: effLen,
+              volume: l.volume,
+              fadeIn: 0,
+              fadeOut: 0,
+            });
+            continue;
+          } catch {}
+        }
+      }
+
       clips.push({
         filePath: res.path,
         name: it.name,
         offset: l.offset,
         trimStart: l.trimStart ?? undefined,
-        length: effectiveLaneLength(l, it.duration),
+        length: effLen,
         fileDuration: it.duration,
         volume: l.volume,
         fadeIn: l.fadeIn ?? 0,
@@ -1435,8 +1616,18 @@ const App: React.FC = () => {
           }
         : undefined
     );
-    const saved = await window.fcxpAPI.saveFcpxmlFile('TNDP_x_FCXPVN_Timeline.fcpxml', xml);
-    if (saved) showToast('✓ Đã xuất Timeline FCPXML 1.9 (mở trực tiếp trong Resolve / Premiere / FCP)!');
+    const saved = await window.fcxpAPI.saveFcpxmlFile(
+      'TNDP_x_FCXPVN_Timeline.fcpxml',
+      xml,
+      sidecars.length > 0 ? sidecars : undefined
+    );
+    if (saved) {
+      showToast(
+        sidecars.length > 0
+          ? `✓ Đã xuất FCPXML 1.9 + ${sidecars.length} file WAV Đảo ngược kèm theo (mở trực tiếp trong Resolve / Premiere / FCP)!`
+          : '✓ Đã xuất Timeline FCPXML 1.9 (mở trực tiếp trong Resolve / Premiere / FCP)!'
+      );
+    }
   };
 
   const handleExportVideoWithSFX = async () => {
@@ -2001,7 +2192,7 @@ const App: React.FC = () => {
                         onClick={() => setSelectedID(it.id)}
                       >
                         <div className="lane-clip-label">
-                          {it.name} {lane.note ? `· ${lane.note}` : ''}
+                          {lane.reversed ? '⏪ ' : ''}{it.name} {lane.note ? `· ${lane.note}` : ''}
                         </div>
                         <div style={{ position: 'absolute', left: 0, right: 0, bottom: 2, pointerEvents: 'none' }}>
                           <WaveformCanvas
@@ -2524,8 +2715,31 @@ const App: React.FC = () => {
                 <span>🔄</span>
                 <span>Kiểm tra cập nhật…</span>
               </span>
-              <span className="nav-badge">v{boot?.version || '1.4.2'}</span>
+              <span className="nav-badge">v{boot?.version || '1.5.0'}</span>
             </button>
+            {earProgress.running && earProgress.total > 0 && (
+              <div
+                style={{
+                  marginTop: 4,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  background: 'rgba(89, 209, 250, 0.08)',
+                  border: '1px solid rgba(89, 209, 250, 0.25)',
+                  fontSize: 10.5,
+                  color: 'var(--cyan)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                }}
+                title="App đang nghe & lưu chỉ mục âm thanh thật (Nhạc nền + SFX) 1 lần duy nhất vào bộ nhớ đệm"
+              >
+                <span>🎧 Đang nghe kho…</span>
+                <span style={{ fontFamily: 'var(--font-mono)' }}>
+                  {earProgress.done}/{earProgress.total}
+                </span>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -3220,8 +3434,17 @@ const App: React.FC = () => {
                             </button>
                           </div>
                         </div>
-                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                          💡 <b>Smart Mix v2</b> tự dò <b>Tông · BPM · cao trào</b> bài nhạc thật, phối dựng theo <b>Phong cách &amp; Mô tả</b> (lọc mở âm sắc LPF, lót lớp không gian / thiên nhiên / drone và chèn Riser + Swell/Hit đồng tông).
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <span>
+                            💡 <b>Smart Mix v3</b> khớp đúng lưới <b>phách nhịp BPM</b>, lọc hệ màu SFX hợp bối cảnh và tận dụng nhiều lượt (<b>Cầu vang Ghost Swell đồng bài · Gương SFX Đảo ngược→Xuôi · Vọng nhịp BPM · Hồi kết A→B→A&apos;</b>).
+                          </span>
+                          {earProgress.total > 0 && (
+                            <span className="tag-pill" style={{ color: earProgress.running ? 'var(--cyan)' : 'var(--emerald)', flexShrink: 0 }}>
+                              {earProgress.running
+                                ? `🎧 Đang học kho âm thanh: ${earProgress.done}/${earProgress.total}…`
+                                : `✓ Đã học ${earProgress.done} âm thanh (Nhạc + SFX)`}
+                            </span>
+                          )}
                         </div>
                       </>
                     ) : (
@@ -3786,6 +4009,11 @@ const App: React.FC = () => {
                               {formatTimePrecise(l.offset)}
                             </span>
                             <b style={{ color: 'var(--text-primary)' }}>{it?.name || l.itemID}</b>
+                            {l.reversed && (
+                              <span className="tag-pill cyan" style={{ fontSize: 10 }}>
+                                ⏪ Đảo ngược
+                              </span>
+                            )}
                             {it && <span className="tag-pill">{packDisplayName(it.pack)}</span>}
                             {showAdvancedMix && dspSummary && (
                               <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
@@ -5005,7 +5233,7 @@ const App: React.FC = () => {
             <div className="provider-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.4.2'}</div>
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.5.0'}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                     Nguồn phát hành chính thức: github.com/{boot?.githubRepo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound'}
                   </div>

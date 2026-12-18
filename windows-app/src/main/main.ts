@@ -89,6 +89,10 @@ function getFileMetaCachePath(): string {
   return path.join(getUserDataDir(), 'file_meta_cache.json');
 }
 
+function getAudioEarCachePath(): string {
+  return path.join(getUserDataDir(), 'audio_ear_cache.json');
+}
+
 interface LibraryCacheFile {
   schemaVersion: number;
   rootPath: string;
@@ -665,8 +669,8 @@ ipcMain.handle('get-boot-data', () => {
   const settings = loadSettings();
   const secrets = loadSecrets();
   const updateCfg = readBundledJson('update_config.json', {
-    version: app.getVersion() || '1.4.2',
-    build: 17,
+    version: app.getVersion() || '1.5.0',
+    build: 18,
     github_repo: DEFAULT_GITHUB_REPO,
   });
   const remoteConfig = loadRemoteConfig();
@@ -676,8 +680,8 @@ ipcMain.handle('get-boot-data', () => {
     return `${s.slice(0, 7)}••••${s.slice(-4)}`;
   };
   return {
-    version: updateCfg.version || app.getVersion() || '1.4.2',
-    build: updateCfg.build || 17,
+    version: updateCfg.version || app.getVersion() || '1.5.0',
+    build: updateCfg.build || 18,
     githubRepo: updateCfg.github_repo || DEFAULT_GITHUB_REPO,
     dropboxLibraryUrl: DROPBOX_LIBRARY_URL,
     settings,
@@ -705,6 +709,47 @@ ipcMain.handle('write-clipboard', (_e, text: string) => clipboard.writeText(text
 
 ipcMain.handle('get-cached-library', async (_e, rootPath: string, personalRoots: string[]) => {
   return loadLibraryCache(rootPath, personalRoots);
+});
+
+ipcMain.handle('load-audio-ear-cache', async () => {
+  if (isSnapshot || isSelfTest) return {};
+  try {
+    const p = getAudioEarCachePath();
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(await fs.promises.readFile(p, 'utf8')) as {
+        schemaVersion?: number;
+        entries?: Record<string, unknown>;
+      };
+      if (parsed && parsed.schemaVersion === 1 && parsed.entries && typeof parsed.entries === 'object') {
+        return parsed.entries;
+      }
+    }
+  } catch {}
+  return {};
+});
+
+ipcMain.handle('save-audio-ear-cache', async (_e, patch: Record<string, unknown>) => {
+  if (isSnapshot || isSelfTest || !patch || typeof patch !== 'object') return false;
+  try {
+    const p = getAudioEarCachePath();
+    let existing: Record<string, unknown> = {};
+    if (fs.existsSync(p)) {
+      try {
+        const parsed = JSON.parse(await fs.promises.readFile(p, 'utf8')) as {
+          schemaVersion?: number;
+          entries?: Record<string, unknown>;
+        };
+        if (parsed?.schemaVersion === 1 && parsed.entries) existing = parsed.entries;
+      } catch {}
+    }
+    const merged = { ...existing, ...patch };
+    const tmp = `${p}.tmp`;
+    await fs.promises.writeFile(tmp, JSON.stringify({ schemaVersion: 1, savedAt: Date.now(), entries: merged }), 'utf8');
+    await fs.promises.rename(tmp, p);
+    return true;
+  } catch {
+    return false;
+  }
 });
 
 ipcMain.handle(
@@ -920,18 +965,44 @@ ipcMain.handle('save-wav-file', async (_e, defaultName: string, bytes: Uint8Arra
   return res.filePath;
 });
 
-ipcMain.handle('save-fcpxml-file', async (_e, defaultName: string, xmlContent: string) => {
-  if (!mainWindow) return null;
-  const res = await dialog.showSaveDialog(mainWindow, {
-    title: 'Xuất Timeline nhiều lớp sang DaVinci Resolve / Premiere / Final Cut Pro (.fcpxml)',
-    defaultPath: defaultName,
-    filters: [{ name: 'FCPXML 1.9 Timeline', extensions: ['fcpxml', 'xml'] }],
-  });
-  if (res.canceled || !res.filePath) return null;
-  await fs.promises.writeFile(res.filePath, xmlContent, 'utf8');
-  shell.showItemInFolder(res.filePath);
-  return res.filePath;
-});
+ipcMain.handle(
+  'save-fcpxml-file',
+  async (
+    _e,
+    defaultName: string,
+    xmlContent: string,
+    sidecars?: Array<{ placeholder: string; fileName: string; bytes: Uint8Array }>
+  ) => {
+    if (!mainWindow) return null;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Xuất Timeline nhiều lớp sang DaVinci Resolve / Premiere / Final Cut Pro (.fcpxml)',
+      defaultPath: defaultName,
+      filters: [{ name: 'FCPXML 1.9 Timeline', extensions: ['fcpxml', 'xml'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    let finalXml = xmlContent;
+    if (sidecars && sidecars.length > 0) {
+      const baseStem = path.basename(res.filePath, path.extname(res.filePath));
+      const sidecarDir = path.join(path.dirname(res.filePath), `${baseStem}_FX`);
+      await fs.promises.mkdir(sidecarDir, { recursive: true });
+      for (const sc of sidecars) {
+        const safeName = sc.fileName.replace(/[<>:"/\\|?*]+/g, '_');
+        const dst = path.join(sidecarDir, safeName);
+        await fs.promises.writeFile(dst, Buffer.from(sc.bytes));
+        const normalized = dst.replace(/\\/g, '/');
+        const encoded = normalized
+          .split('/')
+          .map((seg, i) => (i === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+          .join('/');
+        const uri = normalized.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+        finalXml = finalXml.split(sc.placeholder).join(uri);
+      }
+    }
+    await fs.promises.writeFile(res.filePath, finalXml, 'utf8');
+    shell.showItemInFolder(res.filePath);
+    return res.filePath;
+  }
+);
 
 ipcMain.handle(
   'export-video-with-sfx',
@@ -1088,10 +1159,10 @@ ipcMain.handle(
   'check-for-updates',
   async (): Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest; noReleasesYet?: boolean }> => {
     const cfg = readBundledJson('update_config.json', {
-      version: app.getVersion() || '1.4.2',
+      version: app.getVersion() || '1.5.0',
       github_repo: DEFAULT_GITHUB_REPO,
     });
-    const currentVersion = cfg.version || app.getVersion() || '1.4.2';
+    const currentVersion = cfg.version || app.getVersion() || '1.5.0';
     const repo = cfg.github_repo || DEFAULT_GITHUB_REPO;
     const headers = {
       Accept: 'application/vnd.github+json',

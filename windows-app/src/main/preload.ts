@@ -10,6 +10,8 @@ const api = {
   writeClipboard: (text: string) => ipcRenderer.invoke('write-clipboard', text),
   getCachedLibrary: (rootPath: string, personalRoots: string[]) =>
     ipcRenderer.invoke('get-cached-library', rootPath, personalRoots),
+  loadAudioEarCache: () => ipcRenderer.invoke('load-audio-ear-cache'),
+  saveAudioEarCache: (patch: Record<string, unknown>) => ipcRenderer.invoke('save-audio-ear-cache', patch),
   scanLibraries: (rootPath: string, personalRoots: string[], opts?: { background?: boolean }) =>
     ipcRenderer.invoke('scan-libraries', rootPath, personalRoots, opts),
   trashFiles: (filePaths: string[], opts?: { permanentFallback?: boolean }) =>
@@ -21,8 +23,11 @@ const api = {
   chooseReferenceFile: () => ipcRenderer.invoke('choose-reference-file'),
   chooseVideoFile: () => ipcRenderer.invoke('choose-video-file'),
   saveWavFile: (defaultName: string, bytes: Uint8Array) => ipcRenderer.invoke('save-wav-file', defaultName, bytes),
-  saveFcpxmlFile: (defaultName: string, xmlContent: string) =>
-    ipcRenderer.invoke('save-fcpxml-file', defaultName, xmlContent),
+  saveFcpxmlFile: (
+    defaultName: string,
+    xmlContent: string,
+    sidecars?: Array<{ placeholder: string; fileName: string; bytes: Uint8Array }>
+  ) => ipcRenderer.invoke('save-fcpxml-file', defaultName, xmlContent, sidecars),
   exportVideoWithSFX: (opts: {
     videoPath: string;
     defaultName: string;

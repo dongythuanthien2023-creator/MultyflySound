@@ -14,7 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { FileMetaCache, ScanCacheStats, scanLibrary, scanPersonalFolder } from './src/core/scanner';
 import { detectHumanVoice } from './src/core/voiceFilter';
-import { analyzeWavBuffer } from './src/core/audioEar';
+import { analyzeAudioProfile, analyzeWavBuffer } from './src/core/audioEar';
 import { analyzeMonoSamples } from './src/core/keyDetector';
 import {
   composeOfflineMusic,
@@ -27,7 +27,13 @@ import {
 } from './src/core/composer';
 import { CHORD_PROGRESSIONS, resolveChordKeyOverride } from './src/core/musicRules';
 import { composeFromStemKit, detectStemKits } from './src/core/stemKit';
-import { composeFromFullTrack, computeTrackEnergyLandmarks, detectFullMusicTracks, pickBestFullTrackForPrompt } from './src/core/smartTrack';
+import {
+  composeFromFullTrack,
+  computeTrackEnergyLandmarks,
+  detectFullMusicTracks,
+  isSfxCompatibleWithTheme,
+  pickBestFullTrackForPrompt,
+} from './src/core/smartTrack';
 import { buildFCPXML } from './src/core/fcpxml';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tndp-selftest-'));
@@ -403,25 +409,64 @@ try {
     allItems,
     { duration: 45, style: 'emotional', includeSfx: true }
   );
-  const cinTrackLanes = smartCin.lanes.filter((l) => l.itemID === fullTrackMock.id);
-  const modTrackLanes = smartMod.lanes.filter((l) => l.itemID === modernTechMock.id);
-  const emoTrackLanes = smartEmo.lanes.filter((l) => l.itemID === travelVlogMock.id);
+  const cinTrackLanes = smartCin.lanes.filter((l) => l.itemID === fullTrackMock.id && !l.reversed);
+  const cinGhostLane = smartCin.lanes.find((l) => l.itemID === fullTrackMock.id && l.reversed);
+  const modTrackLanes = smartMod.lanes.filter((l) => l.itemID === modernTechMock.id && !l.reversed);
+  const emoTrackLanes = smartEmo.lanes.filter((l) => l.itemID === travelVlogMock.id && !l.reversed);
   if (cinTrackLanes.length !== 2 || !cinTrackLanes[1].trimStart || cinTrackLanes[1].trimStart < 45) {
-    throw new Error('Expected 2-part Intro -> Climax smart cut bridge, got ' + JSON.stringify(cinTrackLanes));
+    throw new Error('Expected 2-part Beat-Aligned Intro -> Climax bridge, got ' + JSON.stringify(cinTrackLanes));
+  }
+  if (!cinGhostLane) {
+    throw new Error('Expected reversed Music Ghost Swell lane from the same song leading into Hồi 2!');
+  }
+  if (Math.abs((cinTrackLanes[1].offset % 2.0)) > 0.05) {
+    throw new Error('Expected beat/bar-aligned cut at 120 BPM (multiple of 2.0s), got ' + cinTrackLanes[1].offset);
   }
   if (!(emoTrackLanes[0].lpfHz && emoTrackLanes[0].lpfEndHz && emoTrackLanes[0].lpfEndHz > emoTrackLanes[0].lpfHz)) {
     throw new Error('Expected dynamic LPF opening bloom on Emotional Hồi 1, got ' + JSON.stringify(emoTrackLanes[0]));
   }
-  if (smartEmo.lanes.length < 3) {
-    throw new Error('Expected Emotional Smart Mix v2 to blend atmosphere/swell layer (not bare 2-slice cut), got ' + smartEmo.lanes.length);
+  if (emoTrackLanes.length !== 3) {
+    throw new Error('Expected 3-Act Bookend Outro (A -> B -> A2) on 45s Emotional vlog, got ' + emoTrackLanes.length);
+  }
+  const hasBpmEcho = smartCin.lanes.some((l) => (l.pan ?? 0) < -0.2) && smartCin.lanes.some((l) => (l.pan ?? 0) > 0.2);
+  if (!hasBpmEcho) {
+    throw new Error('Expected BPM Rhythmic Panning Echoes (L/R pan) on Cinematic Smart Mix v3!');
+  }
+  const hasRevHit = smartCin.lanes.some((l) => l.itemID !== fullTrackMock.id && l.reversed);
+  if (!hasRevHit) {
+    throw new Error('Expected Reverse+Forward SFX Mirror pass on Cinematic Smart Mix v3!');
   }
   if (smartCin.reverbPreset === smartMod.reverbPreset) {
     throw new Error('Expected Cinematic vs Modern to produce distinct reverb spaces: ' + smartCin.reverbPreset + ' vs ' + smartMod.reverbPreset);
   }
-  if (Math.abs(modTrackLanes[1].offset - emoTrackLanes[1].offset) < 3) {
+  if (Math.abs(modTrackLanes[1].offset - emoTrackLanes[1].offset) < 2) {
     throw new Error('Expected Modern (28% cut) vs Emotional (42% cut) to have visibly different cut timings!');
   }
-  console.log('✓ [3c/6] Smart Mix v2 (Style Selection + LPF Bloom + Layering + Timing) OK:', smartCin.title, '· Emo lanes=', smartEmo.lanes.length);
+  // Verify Theme Guard bans Sci-Fi / Alien SFX & high-harshness SFX from Travel/Vlog/Emotional
+  const alienSfxMock = {
+    ...personalItems[0],
+    id: 'my:sfx/Artlist Original - Sci Fi Risers - Fluttering Alien Transition.wav',
+    name: 'Artlist Original - Sci Fi Risers - Fluttering Alien Transition',
+    rawName: 'Artlist Original - Sci Fi Risers - Fluttering Alien Transition',
+  };
+  const harshSfxMock = {
+    ...personalItems[0],
+    id: 'my:sfx/Harsh Sweep.wav',
+    name: 'Gentle Sweep',
+    profile: { peakTime: 0.8, brightness: 0.9, bassWeight: 0.1, density: 0.8, energy: 0.9, harshness: 0.85, envelope: 'swell' as const },
+  };
+  if (isSfxCompatibleWithTheme(alienSfxMock, 'emotional', vlogPrompt.toLowerCase())) {
+    throw new Error('Theme Guard MUST reject Sci-Fi Alien SFX from Travel/Vlog Emotional videos!');
+  }
+  if (isSfxCompatibleWithTheme(harshSfxMock, 'emotional', vlogPrompt.toLowerCase())) {
+    throw new Error('Theme Guard MUST reject acoustically harsh SFX (harshness=0.85) from Emotional videos!');
+  }
+  // Verify Universal Audio Ear returns harshness + beatPhase + introEnergy on full track PCM
+  const fullProf = analyzeAudioProfile(monoTrack, srSmart, { isFullTrack: true });
+  if (fullProf.harshness == null || fullProf.introEnergy == null || fullProf.climaxTime == null) {
+    throw new Error('Universal Audio Ear missing full-track DNA fields: ' + JSON.stringify(fullProf));
+  }
+  console.log('✓ [3c/6] Smart Mix v3 (Universal Ear + Theme Guard + Beat-Aligned + Ghost Swell + Reverse Mirror + BPM Echo + Bookend) OK · Cin lanes=', smartCin.lanes.length, '· Emo lanes=', smartEmo.lanes.length);
 
   const videoArr = composeOfflineVideoSFX({
     filePath: 'C:\\\\Videos\\\\demo.mp4',

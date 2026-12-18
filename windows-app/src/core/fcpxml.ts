@@ -1,4 +1,5 @@
 function localPathToFileUri(fp: string): string {
+  if (fp.startsWith('__SIDECAR_URI_')) return fp;
   const norm = fp.replace(/\\/g, '/');
   const withLead = norm.startsWith('/') ? norm : `/${norm}`;
   const encoded = withLead

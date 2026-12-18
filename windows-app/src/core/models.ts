@@ -98,6 +98,22 @@ export interface AudioProfile {
   energy: number;
   /** Dynamic shape */
   envelope: 'swell' | 'percussive' | 'sustained' | 'evolving';
+  /** High-frequency roughness / metallic / sci-fi / glitch harshness 0..1 */
+  harshness?: number;
+  /** Real detected musical key from PCM (cached by Universal Audio Ear) */
+  detectedKey?: MusicalKey;
+  /** Real detected BPM from PCM onset grid */
+  detectedBpm?: number;
+  /** First strong beat / downbeat offset in seconds (for beat-aligned cutting) */
+  beatPhase?: number;
+  /** Relative energy of the opening 20% (0..1) — distinguishes calm intro vs loud intro */
+  introEnergy?: number;
+  /** First audible timestamp skipping leading silence (seconds) */
+  introStart?: number;
+  /** Calmest usable mid/intro pocket timestamp (seconds) */
+  quietTime?: number;
+  /** Peak energy / climax entry timestamp (seconds) */
+  climaxTime?: number;
 }
 
 export interface SoundItem {
@@ -233,6 +249,8 @@ export interface StackLane {
   playbackRate?: number;
   /** Automatically duck this lane briefly when Impact/Hit/Boom/Whoosh lanes land */
   duckByImpacts?: boolean;
+  /** Play this trimmed clip in reverse (used for Reverse+Forward SFX mirrors & Music Ghost Swells) */
+  reversed?: boolean;
   note?: string;
 }
 
