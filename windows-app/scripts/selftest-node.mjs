@@ -26,6 +26,7 @@ import {
   resolveAutoStyleFromIntent,
 } from './src/core/composer';
 import { CHORD_PROGRESSIONS, resolveChordKeyOverride } from './src/core/musicRules';
+import { composeFromStemKit, detectStemKits } from './src/core/stemKit';
 import { buildFCPXML } from './src/core/fcpxml';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tndp-selftest-'));
@@ -271,6 +272,46 @@ try {
   }
 
   console.log('✓ [3/6] Prompt-First Brain v5 (Instruments + Negations + Arcs + 12-Tone + Variety + Voice-Guard) OK:', progArr.chordProgression);
+
+  // Verify Stem / Construction Kit Detector & Phase-Locked Stem Arranger (v1.4.0)
+  const kitDir = path.join(tmpRoot, 'MyStemKits', 'Epic Action Kit 120bpm Am');
+  fs.mkdirSync(kitDir, { recursive: true });
+  writeTestWav(path.join(kitDir, 'drums.wav'), 110, 16);
+  writeTestWav(path.join(kitDir, 'bass.wav'), 110, 16);
+  writeTestWav(path.join(kitDir, 'other.wav'), 220, 16);
+  writeTestWav(path.join(kitDir, 'vocals.wav'), 330, 16);
+  writeTestWav(path.join(kitDir, 'full_mix.wav'), 220, 16);
+  const kitItems = scanPersonalFolder(path.join(tmpRoot, 'MyStemKits'));
+  const kits = detectStemKits(kitItems);
+  if (kits.length !== 1) throw new Error('Expected 1 detected StemKit, got ' + kits.length);
+  const kit = kits[0];
+  if (!kit.hasDrums || !kit.hasBass || !kit.hasMelody || !kit.hasVocals || kit.bpm !== 120 || kit.key.root !== 9) {
+    throw new Error('StemKit metadata mismatch: ' + JSON.stringify({ bpm: kit.bpm, key: kit.key, hasDrums: kit.hasDrums, hasBass: kit.hasBass, hasMelody: kit.hasMelody }));
+  }
+  if (kit.stems.some((s) => s.item.rawName.toLowerCase().includes('full_mix'))) {
+    throw new Error('full_mix should be excluded from playable stems!');
+  }
+  const stemArr = composeFromStemKit(
+    kit,
+    'Intro 32 giây hành động dồn dập, có đoạn trầm lắng ở giữa rồi bùng nổ cao trào, kết bằng cú hit hiện logo',
+    allItems,
+    { duration: 32, style: 'cinematic', includeSfx: true }
+  );
+  const kitById = new Map(kitItems.map((x) => [x.id, x]));
+  if (stemArr.lanes.some((l) => (kitById.get(l.itemID)?.rawName || '').includes('vocals'))) {
+    throw new Error('Vocals stem should be muted when prompt does not request vocals!');
+  }
+  const midSec = stemArr.sections.find((s) => s.energy <= 0.36);
+  const drumStemId = kit.stems.find((s) => s.role === 'drums')?.item.id;
+  if (midSec && drumStemId) {
+    const drumsInBreak = stemArr.lanes.some(
+      (l) => l.itemID === drumStemId && l.offset >= midSec.start - 0.1 && l.offset < midSec.end - 0.5
+    );
+    if (drumsInBreak) throw new Error('Drums stem should be muted during quiet middle breakdown!');
+  }
+  const phasedLane = stemArr.lanes.find((l) => l.preserveBalance && l.offset >= 4 && (l.trimStart ?? 0) > 0.1);
+  if (!phasedLane) throw new Error('Expected phase-locked trimStart on mid-song stem lane!');
+  console.log('✓ [3b/6] Stem / Construction Kit Detector & Phase-Locked Arranger OK:', kit.name, 'lanes=', stemArr.lanes.length);
 
   const videoArr = composeOfflineVideoSFX({
     filePath: 'C:\\\\Videos\\\\demo.mp4',

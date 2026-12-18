@@ -1822,6 +1822,35 @@ body,
   font-size: 12px;
 }
 
+/* ================= STEM / CONSTRUCTION KIT ARRANGER ================= */
+.stem-kit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, rgba(41, 209, 158, 0.08), rgba(237, 189, 107, 0.06));
+  border: 1px solid rgba(41, 209, 158, 0.3);
+}
+
+.stem-kit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stem-role-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(41, 209, 158, 0.14);
+  border: 1px solid rgba(41, 209, 158, 0.35);
+  color: #8bf0cc;
+  font-weight: 600;
+}
+
 /* ================= SETUP VIEW ================= */
 .setup-wrap {
   flex: 1;

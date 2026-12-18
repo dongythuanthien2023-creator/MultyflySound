@@ -18,7 +18,9 @@ export interface MixLaneSpec {
   filePath: string;
   offset: number;
   volume: number;
+  trimStart?: number | null;
   length?: number | null;
+  preserveBalance?: boolean;
   fadeIn?: number | null;
   fadeOut?: number | null;
   pan?: number;
@@ -868,8 +870,9 @@ class BrowserAudioEngine {
 
     for (const { lane, buf } of entries) {
       const rate = lane.playbackRate && lane.playbackRate >= 0.5 && lane.playbackRate <= 2.0 ? lane.playbackRate : 1.0;
-      const scaledDur = buf.duration / rate;
-      const playLen = lane.length && lane.length > 0 ? Math.min(lane.length, scaledDur) : scaledDur;
+      const trimStart = lane.trimStart && lane.trimStart > 0 ? Math.min(lane.trimStart, Math.max(0, buf.duration - 0.05)) : 0;
+      const availDur = Math.max(0.05, (buf.duration - trimStart) / rate);
+      const playLen = lane.length && lane.length > 0 ? Math.min(lane.length, availDur) : availDur;
       const laneEnd = lane.offset + playLen;
       if (laneEnd > maxEnd) maxEnd = laneEnd;
       if (laneEnd <= from + 0.02) continue;
@@ -879,7 +882,7 @@ class BrowserAudioEngine {
       const segDur = rel >= 0 ? playLen : playLen - -rel;
       if (segDur <= 0.02) continue;
       const segCtxStart = rel >= 0 ? startAt + rel : startAt;
-      const bufStartSec = rel >= 0 ? 0 : -rel * rate;
+      const bufStartSec = trimStart + (rel >= 0 ? 0 : -rel * rate);
 
       const src = ctx.createBufferSource();
       src.buffer = buf;
@@ -967,7 +970,7 @@ class BrowserAudioEngine {
       }
 
       // 5. Auto-RMS Loudness Leveling + Unified Equal-Power S-Curve + Smart Ducking Gain Envelope
-      const autoLevel = computeAutoLevelGain(buf, lane.mixRole, mixPreset);
+      const autoLevel = lane.preserveBalance ? 1.0 : computeAutoLevelGain(buf, lane.mixRole, mixPreset);
       const effectiveVol = Math.max(0.0001, Math.min(1.45, lane.volume * autoLevel));
       const fi = lane.fadeIn && lane.fadeIn > 0 ? Math.min(lane.fadeIn, playLen * 0.5) : 0;
       const fo = lane.fadeOut && lane.fadeOut > 0 ? Math.min(lane.fadeOut, playLen * 0.5) : 0;

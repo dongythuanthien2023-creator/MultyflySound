@@ -212,7 +212,11 @@ export interface StackLane {
   muted: boolean;
   locked?: boolean;
   keyOverride?: number | null;
+  /** Audio file start offset in seconds (for sample-accurate Stem / Construction Kit synchronization) */
+  trimStart?: number | null;
   length?: number | null;
+  /** Skip auto-RMS gain inflation when mixing pre-balanced stems from the same song/kit */
+  preserveBalance?: boolean;
   fadeIn?: number | null;
   fadeOut?: number | null;
   /** Stereo pan: -1 (left) .. 0 (center) .. +1 (right) */

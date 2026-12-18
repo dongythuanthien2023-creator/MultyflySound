@@ -1382,12 +1382,16 @@ export function composeOfflineMusic(
   }
 
   // Pick Prompt- & Style-compliant Rhythm, Drums, and Texture!
-  const pulseTrack = allowPulse
-    ? pick(['rhythm'], { allowedTiers: ['pulse', 'atonal'], requireBpmMatch: true })
-    : null;
-  const drumTrack = allowDrums
-    ? pick(['drumLoop'], { allowedTiers: ['atonal'], requireBpmMatch: false }) || pick(['drumLoop'], { requireBpmMatch: true })
-    : null;
+  // ANTI-CHAOS RULE: If Hero Motif is free-tempo (no BPM), NEVER stack unrelated BPM pulse/drum loops on top of it!
+  const heroIsFreeTempo = !!heroMotif && !heroMotif.bpm;
+  const pulseTrack =
+    allowPulse && !heroIsFreeTempo
+      ? pick(['rhythm'], { allowedTiers: ['pulse', 'atonal'], requireBpmMatch: true })
+      : null;
+  const drumTrack =
+    allowDrums && (!heroIsFreeTempo || intent.wantsDrums)
+      ? pick(['drumLoop'], { allowedTiers: ['atonal'], requireBpmMatch: false }) || pick(['drumLoop'], { requireBpmMatch: true })
+      : null;
   // If user explicitly requested a texture (clock/rain/wind/heartbeat/vinyl/fire/ocean), match THAT exact sound first!
   const textureTrack =
     !lockedRoles.has('texture') && allowTexture
@@ -1406,6 +1410,9 @@ export function composeOfflineMusic(
     const spanEnd = preDropCut != null && idx === climaxIdx - 1 ? preDropCut : sec.end;
 
     if (heroMotif) {
+      // Keep melodic phrase continuity across section transitions using trimStart so the riff NEVER restarts mid-phrase!
+      const heroPhase = heroMotif.duration >= 4 ? sec.start % heroMotif.duration : 0;
+      const phaseExtra = heroPhase > 0.05 && heroMotif.duration - heroPhase >= 2.0 ? { trimStart: Math.round(heroPhase * 100) / 100 } : {};
       if (idx === 0 && !isHighEnergyOpen) {
         addTiledLoop(
           heroMotif,
@@ -1434,7 +1441,7 @@ export function composeOfflineMusic(
           breathEnd,
           0.5,
           `🎼 Chủ đề chính dịu xuống mượt mà (${resolvedStyle === 'emotional' || intent.arcType === 'fade_out' ? 'lắng đọng kết' : 'khoảng trầm lắng'}).`,
-          { lpfHz: 8800, lpfEndHz: 2600, pan: -0.16, reverbSend: 0.34 },
+          { lpfHz: 8800, lpfEndHz: 2600, pan: -0.16, reverbSend: 0.34, ...phaseExtra },
           true
         );
       } else if (isClimax) {
@@ -1444,7 +1451,7 @@ export function composeOfflineMusic(
           spanEnd,
           0.78,
           `🎼 Chủ đề chính mở sáng toàn dải dẫn dắt cao trào!`,
-          { pan: -0.1, reverbSend: 0.24 },
+          { pan: -0.1, reverbSend: 0.24, ...phaseExtra },
           true
         );
       } else {
@@ -1454,7 +1461,7 @@ export function composeOfflineMusic(
           spanEnd,
           0.72,
           `🎼 Chủ đề chính phát triển mạch cảm xúc.`,
-          { pan: -0.12 },
+          { pan: -0.12, ...phaseExtra },
           true
         );
       }

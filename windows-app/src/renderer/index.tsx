@@ -46,6 +46,7 @@ import {
   soundRoleOf,
 } from '../core/composer';
 import { CHORD_PROGRESSIONS } from '../core/musicRules';
+import { composeFromStemKit, detectStemKits, pickBestStemKitForPrompt } from '../core/stemKit';
 import { classifySoundVoice } from '../core/voiceFilter';
 import { buildFCPXML, FCPXMLClip } from '../core/fcpxml';
 import { analyzeVideoFile, audioEngine, filePathToMediaUrl, MixLaneSpec, MixRoleCategory } from './audioEngine';
@@ -373,6 +374,10 @@ const App: React.FC = () => {
   const [lockProjectKey, setLockProjectKey] = useState<boolean>(false);
   const [isComposing, setIsComposing] = useState<boolean>(false);
   const [composerResult, setComposerResult] = useState<Arrangement | null>(null);
+  const [composerMode, setComposerMode] = useState<'stems' | 'sfx'>('stems');
+  const [selectedStemKitId, setSelectedStemKitId] = useState<string>('auto');
+  const [stemIncludeSfx, setStemIncludeSfx] = useState<boolean>(true);
+  const [recentStemKitIds, setRecentStemKitIds] = useState<string[]>([]);
   const [recentUsedItemIds, setRecentUsedItemIds] = useState<string[]>([]);
   const [prevStackBackup, setPrevStackBackup] = useState<StackLane[] | null>(null);
 
@@ -442,7 +447,7 @@ const App: React.FC = () => {
     if (isSnapshotMode) {
       const demo = buildSnapshotDemoState();
       setBoot({
-        version: '1.3.1',
+        version: '1.4.0',
         build: 12,
         githubRepo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
         dropboxLibraryUrl:
@@ -631,6 +636,9 @@ const App: React.FC = () => {
     }
     return m;
   }, [visibleItems]);
+
+  // Instant Stem / Construction Kit Auto-Discovery (UVR5, Demucs, Epidemic, Artlist, Ghosthack, Cymatics...)
+  const stemKits = useMemo(() => detectStemKits(visibleItems), [visibleItems]);
 
   const totalTonalFiles = useMemo(
     () => items.reduce((acc, it) => acc + Math.max(1, Object.keys(it.variants).length), 0),
@@ -1024,8 +1032,10 @@ const App: React.FC = () => {
         out.push({
           filePath: res.path,
           offset: l.offset,
+          trimStart: l.trimStart,
           volume: l.volume,
           length: l.length,
+          preserveBalance: l.preserveBalance,
           fadeIn: l.fadeIn,
           fadeOut: l.fadeOut,
           pan: l.pan,
@@ -1199,28 +1209,58 @@ const App: React.FC = () => {
 
     try {
       let arr: Arrangement;
-      const prov = activeEngineStatus.provider;
-      if (prov !== 'offline' && !activeEngineStatus.needsKey) {
-        const apiKey = await window.fcxpAPI.getSecret(prov);
-        try {
-          arr = await composeCloudMusic({
-            provider: prov,
-            apiKey,
-            model: prov === 'openai' ? openAIModel : prov === 'deepseek' ? deepSeekModel : geminiModel,
-            baseURL: prov === 'openai' ? openAIBaseURL : prov === 'deepseek' ? deepSeekBaseURL : undefined,
-            thinking: deepSeekThinking,
-            prompt,
-            duration: composeDuration,
-            forcedKey,
-            forcedBPM: lockedLanes.length > 0 ? stackBPM : null,
-            style: composeStyle,
-            lockedLanes,
-            referenceAnalysis: useReferenceGuide ? refAnalysis : null,
-            preferAdded,
-            systemAppend: remoteConfig.composer_system_append,
-            items: composePool,
-          });
-        } catch (cloudErr) {
+      if (composerMode === 'stems') {
+        if (stemKits.length === 0) {
+          showToast('Chưa có Bộ Stems nào — bấm "📁 Thêm thư mục Stems…" hoặc chuyển sang "Phối tự do từ kho SFX"!');
+          return;
+        }
+        const kit =
+          (selectedStemKitId !== 'auto' ? stemKits.find((k) => k.id === selectedStemKitId) : null) ||
+          pickBestStemKitForPrompt(stemKits, prompt, composeStyle, recentStemKitIds) ||
+          stemKits[0];
+        arr = composeFromStemKit(kit, prompt, composePool, {
+          duration: composeDuration,
+          style: composeStyle,
+          includeSfx: stemIncludeSfx,
+        });
+        setRecentStemKitIds((prev) => [kit.id, ...prev.filter((id) => id !== kit.id)].slice(0, 6));
+      } else {
+        const prov = activeEngineStatus.provider;
+        if (prov !== 'offline' && !activeEngineStatus.needsKey) {
+          const apiKey = await window.fcxpAPI.getSecret(prov);
+          try {
+            arr = await composeCloudMusic({
+              provider: prov,
+              apiKey,
+              model: prov === 'openai' ? openAIModel : prov === 'deepseek' ? deepSeekModel : geminiModel,
+              baseURL: prov === 'openai' ? openAIBaseURL : prov === 'deepseek' ? deepSeekBaseURL : undefined,
+              thinking: deepSeekThinking,
+              prompt,
+              duration: composeDuration,
+              forcedKey,
+              forcedBPM: lockedLanes.length > 0 ? stackBPM : null,
+              style: composeStyle,
+              lockedLanes,
+              referenceAnalysis: useReferenceGuide ? refAnalysis : null,
+              preferAdded,
+              systemAppend: remoteConfig.composer_system_append,
+              items: composePool,
+            });
+          } catch (cloudErr) {
+            arr = composeOfflineMusic(prompt, composePool, {
+              duration: composeDuration,
+              forcedKey,
+              forcedBPM: lockedLanes.length > 0 ? stackBPM : null,
+              style: composeStyle,
+              progressionId: chordProgressionId,
+              lockedLanes,
+              excludeItemIds: recentUsedItemIds,
+              referenceAnalysis: useReferenceGuide ? refAnalysis : null,
+              preferAdded,
+            });
+            arr.notice = `AI đám mây gặp lỗi (${(cloudErr as Error).message}) — đã tự động phối bằng Rule Engine v5.`;
+          }
+        } else {
           arr = composeOfflineMusic(prompt, composePool, {
             duration: composeDuration,
             forcedKey,
@@ -1232,20 +1272,7 @@ const App: React.FC = () => {
             referenceAnalysis: useReferenceGuide ? refAnalysis : null,
             preferAdded,
           });
-          arr.notice = `AI đám mây gặp lỗi (${(cloudErr as Error).message}) — đã tự động phối bằng Rule Engine v4.`;
         }
-      } else {
-        arr = composeOfflineMusic(prompt, composePool, {
-          duration: composeDuration,
-          forcedKey,
-          forcedBPM: lockedLanes.length > 0 ? stackBPM : null,
-          style: composeStyle,
-          progressionId: chordProgressionId,
-          lockedLanes,
-          excludeItemIds: recentUsedItemIds,
-          referenceAnalysis: useReferenceGuide ? refAnalysis : null,
-          preferAdded,
-        });
       }
 
       const nextRev = arr.reverbPreset ?? reverbPreset;
@@ -1296,6 +1323,7 @@ const App: React.FC = () => {
         filePath: res.path,
         name: it.name,
         offset: l.offset,
+        trimStart: l.trimStart ?? undefined,
         length: effectiveLaneLength(l, it.duration),
         fileDuration: it.duration,
         volume: l.volume,
@@ -2406,7 +2434,7 @@ const App: React.FC = () => {
                 <span>🔄</span>
                 <span>Kiểm tra cập nhật…</span>
               </span>
-              <span className="nav-badge">v{boot?.version || '1.3.1'}</span>
+              <span className="nav-badge">v{boot?.version || '1.4.0'}</span>
             </button>
           </div>
         </aside>
@@ -3016,6 +3044,127 @@ const App: React.FC = () => {
                       <span className="tag-pill">
                         Gợi ý: {intentPreview.mode === 'minor' ? 'Thứ (Minor)' : 'Trưởng (Major)'}
                       </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Composer Architecture Mode Switch: Synchronized Stems / Construction Kits vs Free SFX Layering */}
+                <div className="composer-control-row">
+                  <div className="composer-control-group">
+                    <span className="composer-control-label">Chế độ dựng:</span>
+                    <div className="seg-group">
+                      <button
+                        className={`seg-btn ${composerMode === 'stems' ? 'active-emerald' : ''}`}
+                        onClick={() => setComposerMode('stems')}
+                        title="Dựng nhạc từ các bộ Stems / Construction Kits cùng 1 bài (khớp nhịp 100%, không bao giờ loạn nhịp)"
+                      >
+                        🎼 Bộ Stems / Kit ({stemKits.length})
+                      </button>
+                      <button
+                        className={`seg-btn ${composerMode === 'sfx' ? 'active' : ''}`}
+                        onClick={() => setComposerMode('sfx')}
+                        title="Phối tự do từ các vòng lặp & SFX rời trong thư viện"
+                      >
+                        🧩 Phối tự do kho SFX
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Stem / Construction Kit Picker & 1-Click Folder Loader */}
+                {composerMode === 'stems' && (
+                  <div className="stem-kit-panel">
+                    {stemKits.length > 0 ? (
+                      <>
+                        <div className="stem-kit-row">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flex: '1 1 280px' }}>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: '#8bf0cc' }}>🎼 Bộ Stems đồng bộ:</span>
+                            <select
+                              className="select-pill"
+                              style={{ maxWidth: 340 }}
+                              value={selectedStemKitId}
+                              onChange={(e) => setSelectedStemKitId(e.target.value)}
+                            >
+                              <option value="auto">🎲 Tự động chọn bộ Stems hợp mô tả ({stemKits.length} bộ sẵn sàng)</option>
+                              {stemKits.map((k) => (
+                                <option key={k.id} value={k.id}>
+                                  {k.name} · {keyShortName(k.key)} · {k.bpm} BPM · {k.stems.length} lớp ({Math.round(k.duration)}s)
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={stemIncludeSfx}
+                                onChange={(e) => setStemIncludeSfx(e.target.checked)}
+                              />
+                              Chèn SFX 12 tông (Riser / Hit)
+                            </label>
+                            <button
+                              className="btn"
+                              style={{ padding: '4px 10px', fontSize: 11.5 }}
+                              onClick={async () => {
+                                const dirs = await window.fcxpAPI.choosePersonalFolders();
+                                if (dirs.length > 0) {
+                                  const next = Array.from(new Set([...personalRoots, ...dirs]));
+                                  setPersonalRoots(next);
+                                  persist({ personalRoots: next });
+                                  await rescanAll(rootPath, next);
+                                  showToast(`Đã nạp ${dirs.length} thư mục Stems / Kit vào kho!`);
+                                }
+                              }}
+                            >
+                              📁 Thêm thư mục Stems…
+                            </button>
+                          </div>
+                        </div>
+                        {(() => {
+                          const previewKit =
+                            (selectedStemKitId !== 'auto' ? stemKits.find((k) => k.id === selectedStemKitId) : stemKits[0]) || null;
+                          if (!previewKit) return null;
+                          return (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                {selectedStemKitId === 'auto' ? 'Ví dụ bộ sẵn có:' : 'Lớp nhạc đồng pha trong bộ:'}
+                              </span>
+                              {previewKit.hasDrums && <span className="stem-role-chip">🥁 Trống</span>}
+                              {previewKit.hasBass && <span className="stem-role-chip">🎸 Bass</span>}
+                              {previewKit.hasMelody && <span className="stem-role-chip">🎹 Giai điệu / Other</span>}
+                              {previewKit.hasPad && <span className="stem-role-chip">🌊 Pad / Dàn dây</span>}
+                              {previewKit.hasVocals && <span className="stem-role-chip">🎤 Vocal (tự tắt khi không gọi)</span>}
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                · Giữ nguyên 100% nhịp gốc ({previewKit.bpm} BPM · {keyShortName(previewKit.key)})
+                              </span>
+                            </div>
+                          );
+                        })()}
+                      </>
+                    ) : (
+                      <div className="stem-kit-row">
+                        <div style={{ flex: '1 1 320px', fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                          <b style={{ color: '#8bf0cc' }}>🎼 Dựng nhạc bằng Bộ Stems / Construction Kits (Khớp nhịp 100%):</b>{' '}
+                          Chọn thư mục chứa các file tách lớp cùng 1 bài (<i>Drums, Bass, Piano/Other, Strings…</i> từ Ghosthack, Cymatics, Epidemic Sound hoặc tách bằng UVR5). App tự động bật/tắt từng nhạc cụ theo hồi <b>Mở → Trầm giữa → Cao trào</b> + chèn SFX 12 tông đúng tông bài!
+                        </div>
+                        <button
+                          className="btn btn-gold"
+                          style={{ padding: '6px 12px', fontSize: 12 }}
+                          onClick={async () => {
+                            const dirs = await window.fcxpAPI.choosePersonalFolders();
+                            if (dirs.length > 0) {
+                              const next = Array.from(new Set([...personalRoots, ...dirs]));
+                              setPersonalRoots(next);
+                              persist({ personalRoots: next });
+                              await rescanAll(rootPath, next);
+                              showToast(`Đã nạp ${dirs.length} thư mục — app đang tự nhận diện các Bộ Stems!`);
+                            }
+                          }}
+                        >
+                          📁 Chọn thư mục Stems / Kit…
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -4656,7 +4805,7 @@ const App: React.FC = () => {
             <div className="provider-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.3.1'}</div>
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.4.0'}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                     Nguồn phát hành chính thức: github.com/{boot?.githubRepo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound'}
                   </div>

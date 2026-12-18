@@ -23,6 +23,7 @@ export interface FCPXMLClip {
   filePath: string;
   name: string;
   offset: number;
+  trimStart?: number;
   length: number;
   fileDuration: number;
   volume: number;
@@ -87,7 +88,8 @@ export function buildFCPXML(
   let clipXML = '';
   clips.forEach((c, i) => {
     const db = c.volume <= 0.0001 ? -96.0 : Math.max(-96.0, 20 * Math.log10(c.volume));
-    clipXML += `          <asset-clip ref="${assetIDs.get(c.filePath) ?? 'a1'}" lane="${i + 1}" offset="${fmtTime(c.offset)}" name="${esc(c.name)}" start="0s" duration="${fmtTime(c.length)}" tcFormat="NDF">\n`;
+    const startAttr = c.trimStart && c.trimStart > 0 ? fmtTime(c.trimStart) : '0s';
+    clipXML += `          <asset-clip ref="${assetIDs.get(c.filePath) ?? 'a1'}" lane="${i + 1}" offset="${fmtTime(c.offset)}" name="${esc(c.name)}" start="${startAttr}" duration="${fmtTime(c.length)}" tcFormat="NDF">\n`;
     clipXML += `            <adjust-volume amount="${db.toFixed(2)}dB">\n`;
     if (c.fadeIn > 0.01 || c.fadeOut > 0.01) {
       clipXML += `              <param name="amount">\n`;
