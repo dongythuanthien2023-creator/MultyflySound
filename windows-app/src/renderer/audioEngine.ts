@@ -892,8 +892,8 @@ class BrowserAudioEngine {
 
       let tail: AudioNode = src;
 
-      // 1. Per-lane High-Pass Filter (uses explicit override OR formal STUDIO_MIXING_MATRIX rule!)
-      const rule = lane.mixRole ? STUDIO_MIXING_MATRIX[lane.mixRole] : undefined;
+      // 1. Per-lane High-Pass Filter (preserveBalance tracks/stems keep original mastering & only use explicit overrides)
+      const rule = !lane.preserveBalance && lane.mixRole ? STUDIO_MIXING_MATRIX[lane.mixRole] : undefined;
       const effectiveHpf = lane.hpfHz ?? (mixPreset !== 'raw' ? rule?.hpfHz : undefined);
       if (effectiveHpf && effectiveHpf >= 25 && effectiveHpf <= 4000) {
         const hpf = ctx.createBiquadFilter();

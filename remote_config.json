@@ -1,6 +1,6 @@
 {
-  "config_version": 1,
-  "updated_at": "2026-12-08",
+  "config_version": 2,
+  "updated_at": "2026-12-18",
   "announcement": "",
   "recommended_models": {
     "openai_default": "gpt-5-mini",
@@ -27,12 +27,12 @@
   },
   "extra_composer_presets": [
     {
-      "icon": "airplane",
+      "icon": "✈️",
       "title": "Vlog Du lịch",
       "prompt": "Nhạc nền 45 giây tươi sáng, phóng khoáng cho vlog du lịch và cảnh flycam thiên nhiên, mở đầu nhẹ nhàng rồi rộng mở."
     },
     {
-      "icon": "cpu.fill",
+      "icon": "💻",
       "title": "Review Công nghệ",
       "prompt": "Nhạc nền 30 giây hiện đại, gọn gàng, điện tử tinh tế cho video review công nghệ, có nhịp nhẹ nhàng không lấn giọng nói."
     }

@@ -134,6 +134,38 @@ type NavView =
   | { kind: 'category'; categoryID: string }
   | { kind: 'pack'; pack: string };
 
+const SF_SYMBOL_EMOJI_MAP: Record<string, string> = {
+  airplane: '✈️',
+  'cpu.fill': '💻',
+  cpu: '💻',
+  film: '🎬',
+  'film.fill': '🎬',
+  sparkles: '✨',
+  'heart.fill': '❤️',
+  heart: '❤️',
+  'flame.fill': '🔥',
+  flame: '🔥',
+  'music.note': '🎵',
+  'bolt.fill': '⚡',
+  bolt: '⚡',
+  'moon.stars.fill': '🌌',
+  'sun.max.fill': '🌅',
+  'leaf.fill': '🌿',
+  'video.fill': '🎥',
+  'camera.fill': '📷',
+  'waveform': '🎧',
+};
+
+function normalizePresetIcon(rawIcon?: string): string {
+  const s = (rawIcon || '').trim();
+  if (!s) return '🎵';
+  const mapped = SF_SYMBOL_EMOJI_MAP[s.toLowerCase()];
+  if (mapped) return mapped;
+  // If raw string is pure ASCII letters/dots (macOS SF Symbol name), fall back to clean emoji
+  if (/^[a-z0-9._-]+$/i.test(s)) return '✨';
+  return s;
+}
+
 const BUILTIN_PRESETS = [
   { icon: '🎬', title: 'Trailer hành động', prompt: 'Intro 30 giây hành động dồn dập, có đoạn trầm lắng ở giữa rồi bùng nổ cao trào, kết bằng cú hit hiện logo' },
   { icon: '🕵️', title: 'Kịch tính / Hồi hộp', prompt: 'Nhạc nền 40 giây căng thẳng bí ẩn, có tiếng đồng hồ tích tắc và riser tăng dần ở cuối' },
@@ -453,9 +485,9 @@ const App: React.FC = () => {
     if (isSnapshotMode) {
       const demo = buildSnapshotDemoState();
       setBoot({
-        version: '1.4.1',
-        build: 12,
-        githubRepo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
+        version: '1.4.2',
+        build: 17,
+        githubRepo: 'dongythuanthien2023-creator/MultyflySound',
         dropboxLibraryUrl:
           'https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0',
         settings: {},
@@ -643,18 +675,44 @@ const App: React.FC = () => {
     return m;
   }, [visibleItems]);
 
-  // Instant Stem / Construction Kit Auto-Discovery (UVR5, Demucs, Epidemic, Artlist, Ghosthack, Cymatics...)
-  const stemKits = useMemo(() => detectStemKits(visibleItems), [visibleItems]);
+  const composePool = useMemo(() => {
+    if (composeSourceMode === 'addedOnly') {
+      const added = visibleItems.filter((i) => i.id.startsWith('my:'));
+      return added.length > 0 ? added : visibleItems;
+    }
+    if (composeSourceMode === 'customPacks') {
+      const disabledSet = new Set(composeDisabledPacks);
+      const filtered = visibleItems.filter((i) => !disabledSet.has(i.pack));
+      return filtered.length > 0 ? filtered : visibleItems;
+    }
+    return visibleItems;
+  }, [visibleItems, composeSourceMode, composeDisabledPacks]);
 
-  // Complete Instrumental Background Music Tracks (>= 40s, no lyrics/vocals, excluding stem fragments)
+  // Instant Stem / Construction Kit Auto-Discovery scoped to active Kho nhạc (composePool)
+  const stemKits = useMemo(() => detectStemKits(composePool), [composePool]);
+
+  // Complete Instrumental Background Music Tracks (>= 40s, no lyrics/vocals) scoped to active Kho nhạc (composePool)
   const fullMusicTracks = useMemo(() => {
     const stemIds = new Set<string>();
     for (const k of stemKits) {
       for (const s of k.stems) stemIds.add(s.item.id);
       if (k.fullMixItem) stemIds.add(k.fullMixItem.id);
     }
-    return detectFullMusicTracks(visibleItems, stemIds);
-  }, [visibleItems, stemKits]);
+    return detectFullMusicTracks(composePool, stemIds);
+  }, [composePool, stemKits]);
+
+  // Keep manually selected track/kit valid whenever Kho nhạc changes
+  useEffect(() => {
+    if (selectedFullTrackId !== 'auto' && !fullMusicTracks.some((t) => t.id === selectedFullTrackId)) {
+      setSelectedFullTrackId('auto');
+    }
+  }, [fullMusicTracks, selectedFullTrackId]);
+
+  useEffect(() => {
+    if (selectedStemKitId !== 'auto' && !stemKits.some((k) => k.id === selectedStemKitId)) {
+      setSelectedStemKitId('auto');
+    }
+  }, [stemKits, selectedStemKitId]);
 
   const totalTonalFiles = useMemo(
     () => items.reduce((acc, it) => acc + Math.max(1, Object.keys(it.variants).length), 0),
@@ -691,19 +749,6 @@ const App: React.FC = () => {
   }, [visibleItems]);
 
   const allPackNames = useMemo(() => Array.from(new Set(visibleItems.map((i) => i.pack))), [visibleItems]);
-
-  const composePool = useMemo(() => {
-    if (composeSourceMode === 'addedOnly') {
-      const added = visibleItems.filter((i) => i.id.startsWith('my:'));
-      return added.length > 0 ? added : visibleItems;
-    }
-    if (composeSourceMode === 'customPacks') {
-      const disabledSet = new Set(composeDisabledPacks);
-      const filtered = visibleItems.filter((i) => !disabledSet.has(i.pack));
-      return filtered.length > 0 ? filtered : visibleItems;
-    }
-    return visibleItems;
-  }, [visibleItems, composeSourceMode, composeDisabledPacks]);
 
   const filteredSounds = useMemo(() => {
     let base = visibleItems;
@@ -1985,7 +2030,13 @@ const App: React.FC = () => {
 
   const intentPreview = useMemo(() => parsePromptIntent(prompt), [prompt]);
   const allPresets = useMemo(
-    () => [...BUILTIN_PRESETS, ...(remoteConfig.extra_composer_presets || [])],
+    () => [
+      ...BUILTIN_PRESETS,
+      ...(remoteConfig.extra_composer_presets || []).map((p) => ({
+        ...p,
+        icon: normalizePresetIcon(p.icon),
+      })),
+    ],
     [remoteConfig.extra_composer_presets]
   );
 
@@ -2473,7 +2524,7 @@ const App: React.FC = () => {
                 <span>🔄</span>
                 <span>Kiểm tra cập nhật…</span>
               </span>
-              <span className="nav-badge">v{boot?.version || '1.4.1'}</span>
+              <span className="nav-badge">v{boot?.version || '1.4.2'}</span>
             </button>
           </div>
         </aside>
@@ -3035,6 +3086,8 @@ const App: React.FC = () => {
                       onClick={() => {
                         setPrompt(p.prompt);
                         setRecentUsedItemIds([]);
+                        setRecentFullTrackIds([]);
+                        setRecentStemKitIds([]);
                         const parsed = parsePromptIntent(p.prompt);
                         setComposeDuration(Math.max(10, Math.min(120, parsed.duration)));
                       }}
@@ -3168,7 +3221,7 @@ const App: React.FC = () => {
                           </div>
                         </div>
                         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                          💡 App tự động dò <b>Tông · BPM · điểm cao trào</b> của bài nhạc thật, nối mượt <b>Đoạn Mở êm → Cao trào đỉnh nhất</b> đúng thời lượng bạn chọn (100% đúng nhịp & giai điệu) và chèn SFX đồng tông tại điểm chuyển.
+                          💡 <b>Smart Mix v2</b> tự dò <b>Tông · BPM · cao trào</b> bài nhạc thật, phối dựng theo <b>Phong cách &amp; Mô tả</b> (lọc mở âm sắc LPF, lót lớp không gian / thiên nhiên / drone và chèn Riser + Swell/Hit đồng tông).
                         </div>
                       </>
                     ) : (
@@ -3317,6 +3370,8 @@ const App: React.FC = () => {
                           onClick={() => {
                             setComposeStyle(st);
                             setRecentUsedItemIds([]);
+                            setRecentFullTrackIds([]);
+                            setRecentStemKitIds([]);
                           }}
                         >
                           {lbl}
@@ -3339,10 +3394,12 @@ const App: React.FC = () => {
                       />
                     </label>
 
-                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                      <input type="checkbox" checked={lockProjectKey} onChange={(e) => setLockProjectKey(e.target.checked)} />
-                      Khoá tông {keyShortName(projectKey)}
-                    </label>
+                    {composerMode === 'sfx' && (
+                      <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={lockProjectKey} onChange={(e) => setLockProjectKey(e.target.checked)} />
+                        Khoá tông {keyShortName(projectKey)}
+                      </label>
+                    )}
                   </div>
                 </div>
 
@@ -3355,6 +3412,8 @@ const App: React.FC = () => {
                         className={`seg-btn ${composeSourceMode === 'allBlend' ? 'active' : ''}`}
                         onClick={() => {
                           setComposeSourceMode('allBlend');
+                          setRecentFullTrackIds([]);
+                          setRecentStemKitIds([]);
                           persist({ composeSourceMode: 'allBlend' });
                         }}
                       >
@@ -3364,6 +3423,8 @@ const App: React.FC = () => {
                         className={`seg-btn ${composeSourceMode === 'addedOnly' ? 'active' : ''}`}
                         onClick={() => {
                           setComposeSourceMode('addedOnly');
+                          setRecentFullTrackIds([]);
+                          setRecentStemKitIds([]);
                           persist({ composeSourceMode: 'addedOnly' });
                         }}
                       >
@@ -3373,6 +3434,8 @@ const App: React.FC = () => {
                         className={`seg-btn ${composeSourceMode === 'customPacks' ? 'active' : ''}`}
                         onClick={() => {
                           setComposeSourceMode('customPacks');
+                          setRecentFullTrackIds([]);
+                          setRecentStemKitIds([]);
                           persist({ composeSourceMode: 'customPacks' });
                         }}
                       >
@@ -3380,34 +3443,40 @@ const App: React.FC = () => {
                       </button>
                     </div>
                     <span className="tag-pill">
-                      {composePool.reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0).toLocaleString('vi-VN')} âm thanh
+                      {composerMode === 'smartTrack'
+                        ? `${fullMusicTracks.length} bài nền · ${composePool.reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0).toLocaleString('vi-VN')} âm thanh`
+                        : composerMode === 'stems'
+                        ? `${stemKits.length} bộ Stems · ${composePool.reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0).toLocaleString('vi-VN')} âm thanh`
+                        : `${composePool.reduce((a, i) => a + Math.max(1, Object.keys(i.variants).length), 0).toLocaleString('vi-VN')} âm thanh`}
                     </span>
                   </div>
 
-                  <div className="composer-control-group">
-                    <span className="composer-control-label">Bộ não AI:</span>
-                    <div className="seg-group">
-                      <button className={`seg-btn ${aiEngine === 'auto' ? 'active' : ''}`} onClick={() => { setAiEngine('auto'); persist({ aiEngine: 'auto' }); }}>
-                        Tự động
-                      </button>
-                      <button className={`seg-btn ${aiEngine === 'chatgpt' ? 'active-emerald' : ''}`} onClick={() => { setAiEngine('chatgpt'); persist({ aiEngine: 'chatgpt' }); }}>
-                        ChatGPT {keyState.hasOpenAI ? '✓' : ''}
-                      </button>
-                      <button className={`seg-btn ${aiEngine === 'deepseek' ? 'active-cyan' : ''}`} onClick={() => { setAiEngine('deepseek'); persist({ aiEngine: 'deepseek' }); }}>
-                        DeepSeek {keyState.hasDeepSeek ? '✓' : ''}
-                      </button>
-                      <button className={`seg-btn ${aiEngine === 'gemini' ? 'active' : ''}`} onClick={() => { setAiEngine('gemini'); persist({ aiEngine: 'gemini' }); }}>
-                        Gemini {keyState.hasGemini ? '✓' : ''}
-                      </button>
-                      <button className={`seg-btn ${aiEngine === 'offline' ? 'active' : ''}`} onClick={() => { setAiEngine('offline'); persist({ aiEngine: 'offline' }); }}>
-                        Offline
-                      </button>
+                  {composerMode === 'sfx' && (
+                    <div className="composer-control-group">
+                      <span className="composer-control-label">Bộ não AI:</span>
+                      <div className="seg-group">
+                        <button className={`seg-btn ${aiEngine === 'auto' ? 'active' : ''}`} onClick={() => { setAiEngine('auto'); persist({ aiEngine: 'auto' }); }}>
+                          Tự động
+                        </button>
+                        <button className={`seg-btn ${aiEngine === 'chatgpt' ? 'active-emerald' : ''}`} onClick={() => { setAiEngine('chatgpt'); persist({ aiEngine: 'chatgpt' }); }}>
+                          ChatGPT {keyState.hasOpenAI ? '✓' : ''}
+                        </button>
+                        <button className={`seg-btn ${aiEngine === 'deepseek' ? 'active-cyan' : ''}`} onClick={() => { setAiEngine('deepseek'); persist({ aiEngine: 'deepseek' }); }}>
+                          DeepSeek {keyState.hasDeepSeek ? '✓' : ''}
+                        </button>
+                        <button className={`seg-btn ${aiEngine === 'gemini' ? 'active' : ''}`} onClick={() => { setAiEngine('gemini'); persist({ aiEngine: 'gemini' }); }}>
+                          Gemini {keyState.hasGemini ? '✓' : ''}
+                        </button>
+                        <button className={`seg-btn ${aiEngine === 'offline' ? 'active' : ''}`} onClick={() => { setAiEngine('offline'); persist({ aiEngine: 'offline' }); }}>
+                          Offline
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
-                {/* Inline 1-Click API Key Paste when selected Cloud Engine has no saved key */}
-                {activeEngineStatus.needsKey && (
+                {/* Inline 1-Click API Key Paste when selected Cloud Engine has no saved key (SFX mode only) */}
+                {composerMode === 'sfx' && activeEngineStatus.needsKey && (
                   <div className="provider-box" style={{ borderColor: 'var(--gold-border)' }}>
                     <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--gold-bright)' }}>
                       🔑 Nhập hoặc dán nhanh API Key cho {activeEngineStatus.needsKey === 'openai' ? 'ChatGPT (OpenAI)' : activeEngineStatus.needsKey === 'deepseek' ? 'DeepSeek 4.1 Flash' : 'Google Gemini'}:
@@ -3449,6 +3518,8 @@ const App: React.FC = () => {
                                 ? [...composeDisabledPacks, pk]
                                 : composeDisabledPacks.filter((x) => x !== pk);
                               setComposeDisabledPacks(next);
+                              setRecentFullTrackIds([]);
+                              setRecentStemKitIds([]);
                               persist({ composeDisabledPacks: next });
                             }}
                           />
@@ -3509,21 +3580,23 @@ const App: React.FC = () => {
                 {/* Collapsible Advanced Harmony / Mix / Reverb Drawer */}
                 {showAdvancedMix && (
                   <div className="composer-advanced-drawer">
-                    <label className="composer-advanced-field">
-                      <span>🎹 Vòng hợp âm (12 tông)</span>
-                      <select
-                        className="select-pill"
-                        value={chordProgressionId}
-                        onChange={(e) => setChordProgressionId(e.target.value)}
-                      >
-                        <option value="auto">Tự động theo phong cách</option>
-                        {CHORD_PROGRESSIONS.map((cp) => (
-                          <option key={cp.id} value={cp.id}>
-                            {cp.viName}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    {composerMode === 'sfx' && (
+                      <label className="composer-advanced-field">
+                        <span>🎹 Vòng hợp âm (12 tông)</span>
+                        <select
+                          className="select-pill"
+                          value={chordProgressionId}
+                          onChange={(e) => setChordProgressionId(e.target.value)}
+                        >
+                          <option value="auto">Tự động theo phong cách</option>
+                          {CHORD_PROGRESSIONS.map((cp) => (
+                            <option key={cp.id} value={cp.id}>
+                              {cp.viName}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
 
                     <label className="composer-advanced-field">
                       <span>🎚 Chế độ âm thanh (Mix)</span>
@@ -3576,7 +3649,7 @@ const App: React.FC = () => {
                   >
                     🎛 Tuỳ chỉnh sâu {showAdvancedMix ? '▲' : '▼'}
                     <span style={{ color: 'var(--text-muted)', marginLeft: 6, fontWeight: 400 }}>
-                      · {chordProgressionId === 'auto' ? 'Hợp âm tự động' : 'Hợp âm chọn tay'} ·{' '}
+                      {composerMode === 'sfx' ? `· ${chordProgressionId === 'auto' ? 'Hợp âm tự động' : 'Hợp âm chọn tay'} ` : ''}·{' '}
                       {mixPreset === 'cinema' ? 'Điện ảnh' : mixPreset === 'clean' ? 'Trong trẻo' : mixPreset === 'punchy' ? 'Mạnh mẽ' : 'Mộc'} ·{' '}
                       {reverbPreset === 'none' ? 'Không vang' : reverbPreset.toUpperCase()}
                     </span>
@@ -4932,7 +5005,7 @@ const App: React.FC = () => {
             <div className="provider-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.4.1'}</div>
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.4.2'}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                     Nguồn phát hành chính thức: github.com/{boot?.githubRepo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound'}
                   </div>

@@ -27,7 +27,7 @@ import {
 } from './src/core/composer';
 import { CHORD_PROGRESSIONS, resolveChordKeyOverride } from './src/core/musicRules';
 import { composeFromStemKit, detectStemKits } from './src/core/stemKit';
-import { composeFromFullTrack, computeTrackEnergyLandmarks, detectFullMusicTracks } from './src/core/smartTrack';
+import { composeFromFullTrack, computeTrackEnergyLandmarks, detectFullMusicTracks, pickBestFullTrackForPrompt } from './src/core/smartTrack';
 import { buildFCPXML } from './src/core/fcpxml';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tndp-selftest-'));
@@ -314,7 +314,7 @@ try {
   if (!phasedLane) throw new Error('Expected phase-locked trimStart on mid-song stem lane!');
   console.log('✓ [3b/6] Stem / Construction Kit Detector & Phase-Locked Arranger OK:', kit.name, 'lanes=', stemArr.lanes.length);
 
-  // Verify Full Background Track Smart Cut Engine (v1.4.1)
+  // Verify Full Background Track Smart Mix v2 (v1.4.2): style + prompt sensitivity + LPF bloom + layering
   const fullTrackMock = {
     ...personalItems[2],
     id: 'my:bgm/Hybrid Trailer - AShamaluevMusic.mp3',
@@ -324,6 +324,30 @@ try {
     category: 'Music',
     duration: 130,
     hasHumanVoice: false,
+  };
+  const romanticMock = {
+    ...fullTrackMock,
+    id: 'my:bgm/nhac lang man 3.mp3',
+    name: 'nhạc lãng mạn 3',
+    rawName: 'nhạc lãng mạn 3',
+  };
+  const travelVlogMock = {
+    ...fullTrackMock,
+    id: 'my:bgm/Sunny Travel Vlog Flycam.mp3',
+    name: 'Sunny Travel Vlog Flycam - Bright Upbeat Nature',
+    rawName: 'Sunny Travel Vlog Flycam - Bright Upbeat Nature',
+  };
+  const modernTechMock = {
+    ...fullTrackMock,
+    id: 'my:bgm/Modern Tech Future Beat.mp3',
+    name: 'Modern Tech Future Beat Electronic',
+    rawName: 'Modern Tech Future Beat Electronic',
+  };
+  const tensionMock = {
+    ...fullTrackMock,
+    id: 'my:bgm/Dark Tension Thriller Suspense.mp3',
+    name: 'Dark Tension Thriller Suspense',
+    rawName: 'Dark Tension Thriller Suspense',
   };
   const lyricPopMock = {
     ...fullTrackMock,
@@ -335,6 +359,17 @@ try {
   if (detectedTracks.length !== 1 || detectedTracks[0].id !== fullTrackMock.id) {
     throw new Error('Expected ONLY clean instrumental full track, got ' + detectedTracks.map((x) => x.name).join(', '));
   }
+  const catalog = [romanticMock, travelVlogMock, fullTrackMock, modernTechMock, tensionMock];
+  const vlogPrompt = 'Nhạc nền 45 giây tươi sáng, phóng khoáng cho vlog du lịch và cảnh flycam thiên nhiên, mở đầu nhẹ nhàng rồi rộng mở';
+  const pickAuto = pickBestFullTrackForPrompt(catalog, vlogPrompt, 'auto');
+  const pickModern = pickBestFullTrackForPrompt(catalog, vlogPrompt, 'modern');
+  const pickCinematic = pickBestFullTrackForPrompt(catalog, vlogPrompt, 'cinematic');
+  const pickTension = pickBestFullTrackForPrompt(catalog, vlogPrompt, 'tension');
+  if (pickAuto?.id !== travelVlogMock.id) throw new Error('Expected Travel Vlog track for bright flycam prompt, got ' + pickAuto?.name);
+  if (pickModern?.id !== modernTechMock.id) throw new Error('Expected Modern Tech track for modern style, got ' + pickModern?.name);
+  if (pickCinematic?.id !== fullTrackMock.id) throw new Error('Expected Trailer track for cinematic style, got ' + pickCinematic?.name);
+  if (pickTension?.id !== tensionMock.id) throw new Error('Expected Tension track for tension style, got ' + pickTension?.name);
+
   // Build synthetic 100s mono track: quiet intro (0..50s), HUGE climax (55..85s)
   const srSmart = 1000;
   const monoTrack = new Float32Array(srSmart * 100);
@@ -347,18 +382,46 @@ try {
   if (landmarks.climaxTime < 50 || landmarks.climaxTime > 85) {
     throw new Error('Expected climax landmark inside 50..85s, got ' + landmarks.climaxTime);
   }
-  const smartArr = composeFromFullTrack(
+  const smartCin = composeFromFullTrack(
     fullTrackMock,
     landmarks,
     'Intro 30 giây hành động kịch tính, kết bằng cú hit hiện logo',
     allItems,
     { duration: 30, style: 'cinematic', includeSfx: true }
   );
-  const trackLanes = smartArr.lanes.filter((l) => l.itemID === fullTrackMock.id);
-  if (trackLanes.length !== 2 || !trackLanes[1].trimStart || trackLanes[1].trimStart < 45) {
-    throw new Error('Expected 2-part Intro -> Climax smart cut bridge, got ' + JSON.stringify(trackLanes));
+  const smartMod = composeFromFullTrack(
+    modernTechMock,
+    landmarks,
+    vlogPrompt,
+    allItems,
+    { duration: 45, style: 'modern', includeSfx: true }
+  );
+  const smartEmo = composeFromFullTrack(
+    travelVlogMock,
+    landmarks,
+    vlogPrompt,
+    allItems,
+    { duration: 45, style: 'emotional', includeSfx: true }
+  );
+  const cinTrackLanes = smartCin.lanes.filter((l) => l.itemID === fullTrackMock.id);
+  const modTrackLanes = smartMod.lanes.filter((l) => l.itemID === modernTechMock.id);
+  const emoTrackLanes = smartEmo.lanes.filter((l) => l.itemID === travelVlogMock.id);
+  if (cinTrackLanes.length !== 2 || !cinTrackLanes[1].trimStart || cinTrackLanes[1].trimStart < 45) {
+    throw new Error('Expected 2-part Intro -> Climax smart cut bridge, got ' + JSON.stringify(cinTrackLanes));
   }
-  console.log('✓ [3c/6] Full Background Track Smart Cut + Auto SFX OK:', smartArr.title, 'climax@', landmarks.climaxTime + 's');
+  if (!(emoTrackLanes[0].lpfHz && emoTrackLanes[0].lpfEndHz && emoTrackLanes[0].lpfEndHz > emoTrackLanes[0].lpfHz)) {
+    throw new Error('Expected dynamic LPF opening bloom on Emotional Hồi 1, got ' + JSON.stringify(emoTrackLanes[0]));
+  }
+  if (smartEmo.lanes.length < 3) {
+    throw new Error('Expected Emotional Smart Mix v2 to blend atmosphere/swell layer (not bare 2-slice cut), got ' + smartEmo.lanes.length);
+  }
+  if (smartCin.reverbPreset === smartMod.reverbPreset) {
+    throw new Error('Expected Cinematic vs Modern to produce distinct reverb spaces: ' + smartCin.reverbPreset + ' vs ' + smartMod.reverbPreset);
+  }
+  if (Math.abs(modTrackLanes[1].offset - emoTrackLanes[1].offset) < 3) {
+    throw new Error('Expected Modern (28% cut) vs Emotional (42% cut) to have visibly different cut timings!');
+  }
+  console.log('✓ [3c/6] Smart Mix v2 (Style Selection + LPF Bloom + Layering + Timing) OK:', smartCin.title, '· Emo lanes=', smartEmo.lanes.length);
 
   const videoArr = composeOfflineVideoSFX({
     filePath: 'C:\\\\Videos\\\\demo.mp4',
