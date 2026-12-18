@@ -27,6 +27,7 @@ import {
 } from './src/core/composer';
 import { CHORD_PROGRESSIONS, resolveChordKeyOverride } from './src/core/musicRules';
 import { composeFromStemKit, detectStemKits } from './src/core/stemKit';
+import { composeFromFullTrack, computeTrackEnergyLandmarks, detectFullMusicTracks } from './src/core/smartTrack';
 import { buildFCPXML } from './src/core/fcpxml';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tndp-selftest-'));
@@ -312,6 +313,52 @@ try {
   const phasedLane = stemArr.lanes.find((l) => l.preserveBalance && l.offset >= 4 && (l.trimStart ?? 0) > 0.1);
   if (!phasedLane) throw new Error('Expected phase-locked trimStart on mid-song stem lane!');
   console.log('✓ [3b/6] Stem / Construction Kit Detector & Phase-Locked Arranger OK:', kit.name, 'lanes=', stemArr.lanes.length);
+
+  // Verify Full Background Track Smart Cut Engine (v1.4.1)
+  const fullTrackMock = {
+    ...personalItems[2],
+    id: 'my:bgm/Hybrid Trailer - AShamaluevMusic.mp3',
+    name: 'Hybrid Trailer - AShamaluevMusic',
+    rawName: '01. Hybrid Trailer - AShamaluevMusic',
+    pack: 'nhạc nền không bản quyền',
+    category: 'Music',
+    duration: 130,
+    hasHumanVoice: false,
+  };
+  const lyricPopMock = {
+    ...fullTrackMock,
+    id: 'my:bgm/Alan Walker Lost Control Lyrics ft Sorana.mp3',
+    name: 'Alan Walker Lost Control Lyrics ft Sorana',
+    rawName: 'Alan Walker Lost Control Lyrics ft Sorana',
+  };
+  const detectedTracks = detectFullMusicTracks([fullTrackMock, lyricPopMock, ...allItems]);
+  if (detectedTracks.length !== 1 || detectedTracks[0].id !== fullTrackMock.id) {
+    throw new Error('Expected ONLY clean instrumental full track, got ' + detectedTracks.map((x) => x.name).join(', '));
+  }
+  // Build synthetic 100s mono track: quiet intro (0..50s), HUGE climax (55..85s)
+  const srSmart = 1000;
+  const monoTrack = new Float32Array(srSmart * 100);
+  for (let i = 0; i < monoTrack.length; i++) {
+    const t = i / srSmart;
+    const amp = t < 1 ? 0 : t >= 55 && t <= 85 ? 0.9 : 0.2;
+    monoTrack[i] = amp * Math.sin(2 * Math.PI * 100 * t);
+  }
+  const landmarks = computeTrackEnergyLandmarks(monoTrack, srSmart, { root: 9, mode: 'minor' }, 120);
+  if (landmarks.climaxTime < 50 || landmarks.climaxTime > 85) {
+    throw new Error('Expected climax landmark inside 50..85s, got ' + landmarks.climaxTime);
+  }
+  const smartArr = composeFromFullTrack(
+    fullTrackMock,
+    landmarks,
+    'Intro 30 giây hành động kịch tính, kết bằng cú hit hiện logo',
+    allItems,
+    { duration: 30, style: 'cinematic', includeSfx: true }
+  );
+  const trackLanes = smartArr.lanes.filter((l) => l.itemID === fullTrackMock.id);
+  if (trackLanes.length !== 2 || !trackLanes[1].trimStart || trackLanes[1].trimStart < 45) {
+    throw new Error('Expected 2-part Intro -> Climax smart cut bridge, got ' + JSON.stringify(trackLanes));
+  }
+  console.log('✓ [3c/6] Full Background Track Smart Cut + Auto SFX OK:', smartArr.title, 'climax@', landmarks.climaxTime + 's');
 
   const videoArr = composeOfflineVideoSFX({
     filePath: 'C:\\\\Videos\\\\demo.mp4',

@@ -46,6 +46,7 @@ import {
   soundRoleOf,
 } from '../core/composer';
 import { CHORD_PROGRESSIONS } from '../core/musicRules';
+import { composeFromFullTrack, detectFullMusicTracks, pickBestFullTrackForPrompt } from '../core/smartTrack';
 import { composeFromStemKit, detectStemKits, pickBestStemKitForPrompt } from '../core/stemKit';
 import { classifySoundVoice } from '../core/voiceFilter';
 import { buildFCPXML, FCPXMLClip } from '../core/fcpxml';
@@ -374,7 +375,10 @@ const App: React.FC = () => {
   const [lockProjectKey, setLockProjectKey] = useState<boolean>(false);
   const [isComposing, setIsComposing] = useState<boolean>(false);
   const [composerResult, setComposerResult] = useState<Arrangement | null>(null);
-  const [composerMode, setComposerMode] = useState<'stems' | 'sfx'>('stems');
+  const [composerMode, setComposerMode] = useState<'smartTrack' | 'stems' | 'sfx'>('smartTrack');
+  const [selectedFullTrackId, setSelectedFullTrackId] = useState<string>('auto');
+  const [smartIncludeSfx, setSmartIncludeSfx] = useState<boolean>(true);
+  const [recentFullTrackIds, setRecentFullTrackIds] = useState<string[]>([]);
   const [selectedStemKitId, setSelectedStemKitId] = useState<string>('auto');
   const [stemIncludeSfx, setStemIncludeSfx] = useState<boolean>(true);
   const [recentStemKitIds, setRecentStemKitIds] = useState<string[]>([]);
@@ -449,7 +453,7 @@ const App: React.FC = () => {
     if (isSnapshotMode) {
       const demo = buildSnapshotDemoState();
       setBoot({
-        version: '1.4.0',
+        version: '1.4.1',
         build: 12,
         githubRepo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
         dropboxLibraryUrl:
@@ -641,6 +645,16 @@ const App: React.FC = () => {
 
   // Instant Stem / Construction Kit Auto-Discovery (UVR5, Demucs, Epidemic, Artlist, Ghosthack, Cymatics...)
   const stemKits = useMemo(() => detectStemKits(visibleItems), [visibleItems]);
+
+  // Complete Instrumental Background Music Tracks (>= 40s, no lyrics/vocals, excluding stem fragments)
+  const fullMusicTracks = useMemo(() => {
+    const stemIds = new Set<string>();
+    for (const k of stemKits) {
+      for (const s of k.stems) stemIds.add(s.item.id);
+      if (k.fullMixItem) stemIds.add(k.fullMixItem.id);
+    }
+    return detectFullMusicTracks(visibleItems, stemIds);
+  }, [visibleItems, stemKits]);
 
   const totalTonalFiles = useMemo(
     () => items.reduce((acc, it) => acc + Math.max(1, Object.keys(it.variants).length), 0),
@@ -1008,13 +1022,14 @@ const App: React.FC = () => {
   };
 
   const buildMixSpecs = useCallback(
-    (lanes: StackLane[]): MixLaneSpec[] => {
+    (lanes: StackLane[], keyOverride?: MusicalKey): MixLaneSpec[] => {
+      const effKey = keyOverride ?? projectKey;
       const out: MixLaneSpec[] = [];
       for (const l of lanes) {
         if (l.muted) continue;
         const it = itemsById.get(l.itemID);
         if (!it) continue;
-        const res = resolveSound(it, projectKey, relativeMatch, l.keyOverride);
+        const res = resolveSound(it, effKey, relativeMatch, l.keyOverride);
         if (!res.path) continue;
         const role = soundRoleOf(it);
         const mixRole: MixRoleCategory =
@@ -1211,7 +1226,29 @@ const App: React.FC = () => {
 
     try {
       let arr: Arrangement;
-      if (composerMode === 'stems') {
+      if (composerMode === 'smartTrack') {
+        if (fullMusicTracks.length === 0) {
+          showToast('Chưa có bài nhạc nền hoàn chỉnh (≥ 40s) trong kho — bấm "📁 Thêm thư mục nhạc nền…" hoặc tải từ Pixabay/Mixkit!');
+          return;
+        }
+        const chosenTrack =
+          (selectedFullTrackId !== 'auto' ? fullMusicTracks.find((t) => t.id === selectedFullTrackId) : null) ||
+          pickBestFullTrackForPrompt(fullMusicTracks, prompt, composeStyle, recentFullTrackIds) ||
+          fullMusicTracks[0];
+        const trackPath = anyPath(chosenTrack);
+        if (!trackPath) {
+          showToast('Không tìm thấy file âm thanh gốc cho bài nhạc đã chọn.');
+          return;
+        }
+        showToast(`🎧 Đang phân tích cấu trúc & cao trào của "${chosenTrack.name}"…`);
+        const analysis = await audioEngine.analyzeTrackForSmartCut(trackPath);
+        arr = composeFromFullTrack(chosenTrack, analysis, prompt, composePool, {
+          duration: composeDuration,
+          style: composeStyle,
+          includeSfx: smartIncludeSfx,
+        });
+        setRecentFullTrackIds((prev) => [chosenTrack.id, ...prev.filter((id) => id !== chosenTrack.id)].slice(0, 12));
+      } else if (composerMode === 'stems') {
         if (stemKits.length === 0) {
           showToast('Chưa có Bộ Stems nào — bấm "📁 Thêm thư mục Stems…" hoặc chuyển sang "Phối tự do từ kho SFX"!');
           return;
@@ -1289,7 +1326,7 @@ const App: React.FC = () => {
       setStackBPM(arr.bpm);
       setStack(arr.lanes);
       persist({ stack: arr.lanes, projectKey: arr.key });
-      await audioEngine.playStack(buildMixSpecs(arr.lanes), 0, 0, { reverbPreset: nextRev, autoDuck, mixPreset });
+      await audioEngine.playStack(buildMixSpecs(arr.lanes, arr.key), 0, 0, { reverbPreset: nextRev, autoDuck, mixPreset });
       showToast(
         lockedLanes.length > 0
           ? `🔒 Đã giữ ${lockedLanes.length} lớp & phối lại "${arr.title}" (${arr.lanes.length} lớp)`
@@ -2436,7 +2473,7 @@ const App: React.FC = () => {
                 <span>🔄</span>
                 <span>Kiểm tra cập nhật…</span>
               </span>
-              <span className="nav-badge">v{boot?.version || '1.4.0'}</span>
+              <span className="nav-badge">v{boot?.version || '1.4.1'}</span>
             </button>
           </div>
         </aside>
@@ -3050,15 +3087,22 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* Composer Architecture Mode Switch: Synchronized Stems / Construction Kits vs Free SFX Layering */}
+                {/* Composer Architecture Mode Switch: Full Background Track Smart Cut vs Synchronized Stems vs Free SFX */}
                 <div className="composer-control-row">
                   <div className="composer-control-group">
                     <span className="composer-control-label">Chế độ dựng:</span>
                     <div className="seg-group">
                       <button
+                        className={`seg-btn ${composerMode === 'smartTrack' ? 'active' : ''}`}
+                        onClick={() => setComposerMode('smartTrack')}
+                        title="Cắt dựng thông minh từ bài nhạc nền hoàn chỉnh thật (100% đúng nhịp, giai điệu rõ ràng) + tự chèn SFX đồng tông"
+                      >
+                        🎧 Nhạc nền hoàn chỉnh ({fullMusicTracks.length})
+                      </button>
+                      <button
                         className={`seg-btn ${composerMode === 'stems' ? 'active-emerald' : ''}`}
                         onClick={() => setComposerMode('stems')}
-                        title="Dựng nhạc từ các bộ Stems / Construction Kits cùng 1 bài (khớp nhịp 100%, không bao giờ loạn nhịp)"
+                        title="Dựng nhạc từ các bộ Stems / Construction Kits cùng 1 bài (UVR5, Epidemic Sound...)"
                       >
                         🎼 Bộ Stems / Kit ({stemKits.length})
                       </button>
@@ -3072,6 +3116,87 @@ const App: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                {/* Full Background Music Smart Cut Panel */}
+                {composerMode === 'smartTrack' && (
+                  <div className="stem-kit-panel" style={{ background: 'linear-gradient(135deg, rgba(237, 189, 107, 0.1), rgba(89, 209, 250, 0.06))', borderColor: 'var(--gold-border)' }}>
+                    {fullMusicTracks.length > 0 ? (
+                      <>
+                        <div className="stem-kit-row">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flex: '1 1 280px' }}>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)' }}>🎧 Nhạc nền gốc:</span>
+                            <select
+                              className="select-pill"
+                              style={{ maxWidth: 360 }}
+                              value={selectedFullTrackId}
+                              onChange={(e) => setSelectedFullTrackId(e.target.value)}
+                            >
+                              <option value="auto">🎲 Tự động chọn bài hợp mô tả ({fullMusicTracks.length} bài không lời sẵn sàng)</option>
+                              {fullMusicTracks.slice(0, 250).map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name} ({formatTime(t.duration)}) · {t.pack}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={smartIncludeSfx}
+                                onChange={(e) => setSmartIncludeSfx(e.target.checked)}
+                              />
+                              Chèn SFX nối đoạn / chốt Logo
+                            </label>
+                            <button
+                              className="btn"
+                              style={{ padding: '4px 10px', fontSize: 11.5 }}
+                              onClick={async () => {
+                                const dirs = await window.fcxpAPI.choosePersonalFolders();
+                                if (dirs.length > 0) {
+                                  const next = Array.from(new Set([...personalRoots, ...dirs]));
+                                  setPersonalRoots(next);
+                                  persist({ personalRoots: next });
+                                  await rescanAll(rootPath, next);
+                                  showToast(`Đã nạp ${dirs.length} thư mục nhạc nền vào kho!`);
+                                }
+                              }}
+                            >
+                              📁 Thêm kho nhạc nền…
+                            </button>
+                          </div>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                          💡 App tự động dò <b>Tông · BPM · điểm cao trào</b> của bài nhạc thật, nối mượt <b>Đoạn Mở êm → Cao trào đỉnh nhất</b> đúng thời lượng bạn chọn (100% đúng nhịp & giai điệu) và chèn SFX đồng tông tại điểm chuyển.
+                        </div>
+                      </>
+                    ) : (
+                      <div className="stem-kit-row">
+                        <div style={{ flex: '1 1 320px', fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                          <b style={{ color: 'var(--gold-bright)' }}>🎧 Dựng thông minh từ Nhạc nền hoàn chỉnh (Smart Cut + Auto SFX):</b>{' '}
+                          Chọn thư mục chứa các bài nhạc nền không lời (dài từ 40 giây trở lên — tải miễn phí từ Pixabay Music, Mixkit, YouTube Audio Library hoặc thư mục nhạc sẵn có của bạn). App tự cắt nối đoạn mở + cao trào hay nhất đúng thời lượng video và chèn SFX đồng tông!
+                        </div>
+                        <button
+                          className="btn btn-gold"
+                          style={{ padding: '6px 12px', fontSize: 12 }}
+                          onClick={async () => {
+                            const dirs = await window.fcxpAPI.choosePersonalFolders();
+                            if (dirs.length > 0) {
+                              const next = Array.from(new Set([...personalRoots, ...dirs]));
+                              setPersonalRoots(next);
+                              persist({ personalRoots: next });
+                              await rescanAll(rootPath, next);
+                              showToast(`Đã nạp ${dirs.length} thư mục nhạc nền!`);
+                            }
+                          }}
+                        >
+                          📁 Chọn thư mục nhạc nền…
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Stem / Construction Kit Picker & 1-Click Folder Loader */}
                 {composerMode === 'stems' && (
@@ -4807,7 +4932,7 @@ const App: React.FC = () => {
             <div className="provider-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.4.0'}</div>
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.4.1'}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                     Nguồn phát hành chính thức: github.com/{boot?.githubRepo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound'}
                   </div>

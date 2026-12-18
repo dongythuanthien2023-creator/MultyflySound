@@ -665,8 +665,8 @@ ipcMain.handle('get-boot-data', () => {
   const settings = loadSettings();
   const secrets = loadSecrets();
   const updateCfg = readBundledJson('update_config.json', {
-    version: app.getVersion() || '1.4.0',
-    build: 15,
+    version: app.getVersion() || '1.4.1',
+    build: 16,
     github_repo: DEFAULT_GITHUB_REPO,
   });
   const remoteConfig = loadRemoteConfig();
@@ -676,8 +676,8 @@ ipcMain.handle('get-boot-data', () => {
     return `${s.slice(0, 7)}••••${s.slice(-4)}`;
   };
   return {
-    version: updateCfg.version || app.getVersion() || '1.4.0',
-    build: updateCfg.build || 15,
+    version: updateCfg.version || app.getVersion() || '1.4.1',
+    build: updateCfg.build || 16,
     githubRepo: updateCfg.github_repo || DEFAULT_GITHUB_REPO,
     dropboxLibraryUrl: DROPBOX_LIBRARY_URL,
     settings,
@@ -1088,10 +1088,10 @@ ipcMain.handle(
   'check-for-updates',
   async (): Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest; noReleasesYet?: boolean }> => {
     const cfg = readBundledJson('update_config.json', {
-      version: app.getVersion() || '1.4.0',
+      version: app.getVersion() || '1.4.1',
       github_repo: DEFAULT_GITHUB_REPO,
     });
-    const currentVersion = cfg.version || app.getVersion() || '1.4.0';
+    const currentVersion = cfg.version || app.getVersion() || '1.4.1';
     const repo = cfg.github_repo || DEFAULT_GITHUB_REPO;
     const headers = {
       Accept: 'application/vnd.github+json',

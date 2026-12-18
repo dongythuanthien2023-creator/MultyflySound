@@ -1,6 +1,7 @@
 import { analyzeReferenceStructure } from '../core/audioEar';
 import { analyzeMonoSamples } from '../core/keyDetector';
 import { MixRoleCategory, STUDIO_MIXING_MATRIX } from '../core/musicRules';
+import { computeTrackEnergyLandmarks, TrackEnergyAnalysis } from '../core/smartTrack';
 import {
   formatTimePrecise,
   MixPreset,
@@ -219,6 +220,7 @@ class BrowserAudioEngine {
   private ctx: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
   private peaksCache = new Map<string, number[]>();
+  private smartTrackCache = new Map<string, TrackEnergyAnalysis>();
   private inFlightDecodes = new Map<string, Promise<AudioBuffer>>();
 
   // Bounded low-priority queue for waveform peaks so 250 rows never flood IPC/AudioDecoder
@@ -1112,6 +1114,27 @@ class BrowserAudioEngine {
     this.onStateChange?.();
   }
 
+  async analyzeTrackForSmartCut(filePath: string): Promise<TrackEnergyAnalysis> {
+    const cached = this.smartTrackCache.get(filePath);
+    if (cached) return cached;
+    const buf = await this.decodeFile(filePath);
+    const ch0 = buf.getChannelData(0);
+    const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+    const targetSr = 11025;
+    const ratio = Math.max(1, Math.floor(buf.sampleRate / targetSr));
+    const effSr = buf.sampleRate / ratio;
+    const outLen = Math.floor(ch0.length / ratio);
+    const mono = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const idx = i * ratio;
+      mono[i] = ch1 ? 0.5 * (ch0[idx] + ch1[idx]) : ch0[idx];
+    }
+    const keyRes = analyzeMonoSamples(mono, effSr);
+    const analysis = computeTrackEnergyLandmarks(mono, effSr, keyRes.key, keyRes.bpm ?? 120);
+    this.smartTrackCache.set(filePath, analysis);
+    return analysis;
+  }
+
   // Offline 24-bit / 48 kHz WAV Mix Renderer with full DSP Chain (EQ + Pan + Ducking + Reverb + Peak Limiter)
   async renderMixToWavBytes(lanes: MixLaneSpec[], sampleRate = 48000, mixOpts?: MixOptions): Promise<Uint8Array> {
     const decoded = await Promise.all(
@@ -1123,8 +1146,9 @@ class BrowserAudioEngine {
     let totalSec = 0.5;
     for (const { lane, buf } of decoded) {
       const rate = lane.playbackRate && lane.playbackRate >= 0.5 && lane.playbackRate <= 2.0 ? lane.playbackRate : 1.0;
-      const scaledDur = buf.duration / rate;
-      const len = lane.length && lane.length > 0 ? Math.min(lane.length, scaledDur) : scaledDur;
+      const trimStart = lane.trimStart && lane.trimStart > 0 ? Math.min(lane.trimStart, Math.max(0, buf.duration - 0.05)) : 0;
+      const availDur = Math.max(0.05, (buf.duration - trimStart) / rate);
+      const len = lane.length && lane.length > 0 ? Math.min(lane.length, availDur) : availDur;
       totalSec = Math.max(totalSec, lane.offset + len + reverbTail);
     }
     const totalFrames = Math.max(1, Math.ceil(totalSec * sampleRate));
