@@ -113,7 +113,7 @@ declare global {
       openExternal: (url: string) => Promise<void>;
       startNativeDrag: (filePath: string) => void;
       syncRemoteConfig: () => Promise<RemoteConfig>;
-      checkForUpdates: () => Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest }>;
+      checkForUpdates: () => Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest; noReleasesYet?: boolean }>;
       installUpdate: (downloadUrl: string, assetName: string, sha256?: string) => Promise<boolean>;
       onUpdateProgress: (cb: (prog: { stage: string; percent: number }) => void) => () => void;
       windowControl: (action: 'minimize' | 'maximize' | 'close') => void;
@@ -410,6 +410,8 @@ const App: React.FC = () => {
   const [remoteConfig, setRemoteConfig] = useState<RemoteConfig>({ config_version: 1 });
   const [dismissedAnnouncement, setDismissedAnnouncement] = useState<string>('');
   const [availableUpdate, setAvailableUpdate] = useState<ReleaseManifest | null>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<{ kind: 'info' | 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const [updateProgress, setUpdateProgress] = useState<{ stage: string; percent: number } | null>(null);
   const [extractLogs, setExtractLogs] = useState<string[]>([]);
   const [toast, setToast] = useState<string | null>(null);
@@ -4812,24 +4814,106 @@ const App: React.FC = () => {
                 </div>
                 <button
                   className="btn"
+                  disabled={isCheckingUpdate}
                   onClick={async () => {
+                    setIsCheckingUpdate(true);
+                    setUpdateCheckStatus({ kind: 'info', text: '⏳ Đang kết nối GitHub kiểm tra bản cập nhật…' });
                     try {
-                      showToast('Đang kiểm tra bản cập nhật trên GitHub…');
                       const res = await window.fcxpAPI.checkForUpdates();
                       if (res.hasUpdate && res.release) {
                         setAvailableUpdate(res.release);
-                        showToast(`Đã tìm thấy bản mới v${res.release.version}!`);
+                        setUpdateCheckStatus({
+                          kind: 'ok',
+                          text: `🎉 Đã tìm thấy bản mới v${res.release.version}! Bấm nút xanh bên dưới để cập nhật tự động.`,
+                        });
+                      } else if (res.noReleasesYet) {
+                        setUpdateCheckStatus({
+                          kind: 'warn',
+                          text: `ℹ️ Trên github.com/${boot?.githubRepo || 'dongythuanthien2023-creator/MultyflySound'} hiện chưa có bản Release nào được đăng (hoặc GitHub Actions chưa bật). Hãy đăng bản .exe vào mục Releases hoặc bật Actions trên GitHub!`,
+                        });
                       } else {
-                        showToast(`Bạn đang dùng bản mới nhất (v${res.currentVersion})!`);
+                        setUpdateCheckStatus({
+                          kind: 'ok',
+                          text: `✅ Bạn đang dùng phiên bản mới nhất (v${res.currentVersion})!`,
+                        });
                       }
                     } catch (err) {
-                      showToast(`Không kiểm tra được: ${(err as Error).message}`);
+                      setUpdateCheckStatus({
+                        kind: 'err',
+                        text: `⚠️ Không kiểm tra được: ${(err as Error).message}`,
+                      });
+                    } finally {
+                      setIsCheckingUpdate(false);
                     }
                   }}
                 >
-                  🔍 Kiểm tra ngay
+                  {isCheckingUpdate ? '⏳ Đang kiểm tra…' : '🔍 Kiểm tra ngay'}
                 </button>
               </div>
+
+              {updateCheckStatus && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    fontSize: 12,
+                    lineHeight: 1.45,
+                    background:
+                      updateCheckStatus.kind === 'err'
+                        ? 'rgba(255, 107, 107, 0.12)'
+                        : updateCheckStatus.kind === 'warn'
+                        ? 'rgba(237, 189, 107, 0.1)'
+                        : updateCheckStatus.kind === 'ok'
+                        ? 'rgba(41, 209, 158, 0.1)'
+                        : 'var(--bg-input)',
+                    border:
+                      updateCheckStatus.kind === 'err'
+                        ? '1px solid rgba(255, 107, 107, 0.4)'
+                        : updateCheckStatus.kind === 'warn'
+                        ? '1px solid rgba(237, 189, 107, 0.35)'
+                        : updateCheckStatus.kind === 'ok'
+                        ? '1px solid rgba(41, 209, 158, 0.35)'
+                        : '1px solid var(--border-subtle)',
+                    color:
+                      updateCheckStatus.kind === 'err'
+                        ? '#ff9b9b'
+                        : updateCheckStatus.kind === 'warn'
+                        ? 'var(--gold-bright)'
+                        : updateCheckStatus.kind === 'ok'
+                        ? 'var(--emerald)'
+                        : 'var(--text-secondary)',
+                  }}
+                >
+                  <div>{updateCheckStatus.text}</div>
+                  {updateCheckStatus.kind === 'warn' && (
+                    <div style={{ display: 'flex', gap: 8, marginTop: 7, flexWrap: 'wrap' }}>
+                      <button
+                        className="btn"
+                        style={{ padding: '4px 10px', fontSize: 11.5 }}
+                        onClick={() =>
+                          window.fcxpAPI.openExternal(
+                            `https://github.com/${boot?.githubRepo || 'dongythuanthien2023-creator/MultyflySound'}/releases`
+                          )
+                        }
+                      >
+                        🌐 Mở trang GitHub Releases
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ padding: '4px 10px', fontSize: 11.5 }}
+                        onClick={() =>
+                          window.fcxpAPI.openExternal(
+                            `https://github.com/${boot?.githubRepo || 'dongythuanthien2023-creator/MultyflySound'}/actions`
+                          )
+                        }
+                      >
+                        ⚙️ Mở GitHub Actions
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {availableUpdate && (
                 <div style={{ marginTop: 8, padding: 10, borderRadius: 8, background: 'rgba(41,209,158,0.1)', border: '1px solid rgba(41,209,158,0.35)' }}>

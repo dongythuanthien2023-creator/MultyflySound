@@ -1084,61 +1084,87 @@ ipcMain.handle('sync-remote-config', async () => {
   return parsed;
 });
 
-ipcMain.handle('check-for-updates', async (): Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest }> => {
-  const cfg = readBundledJson('update_config.json', {
-    version: app.getVersion() || '1.4.0',
-    github_repo: DEFAULT_GITHUB_REPO,
-  });
-  const currentVersion = cfg.version || app.getVersion() || '1.4.0';
-  const repo = cfg.github_repo || DEFAULT_GITHUB_REPO;
-  const resp = await net.fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
-    headers: {
+ipcMain.handle(
+  'check-for-updates',
+  async (): Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest; noReleasesYet?: boolean }> => {
+    const cfg = readBundledJson('update_config.json', {
+      version: app.getVersion() || '1.4.0',
+      github_repo: DEFAULT_GITHUB_REPO,
+    });
+    const currentVersion = cfg.version || app.getVersion() || '1.4.0';
+    const repo = cfg.github_repo || DEFAULT_GITHUB_REPO;
+    const headers = {
       Accept: 'application/vnd.github+json',
       'User-Agent': `TNDPxFCXPVNxMultiplysound-Windows/${currentVersion}`,
-    },
-  });
-  if (!resp.ok) throw new Error(`GitHub API HTTP ${resp.status}`);
-  const json = (await resp.json()) as Record<string, unknown>;
-  const tag = String(json.tag_name || '1.0.0').replace(/^v/i, '');
-  const assets = (json.assets as Array<Record<string, unknown>>) || [];
+    };
 
-  const isWin = process.platform === 'win32';
-  const preferredAsset =
-    assets.find((a) => {
-      const n = String(a.name || '').toLowerCase();
-      return isWin ? n.endsWith('.exe') && n.includes('setup') : n.endsWith('.zip') && n.includes('app');
-    }) ||
-    assets.find((a) => {
-      const n = String(a.name || '').toLowerCase();
-      return isWin ? n.endsWith('.exe') : n.endsWith('.zip');
-    });
+    let json: Record<string, unknown> | null = null;
+    const resp = await net.fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+    if (resp.ok) {
+      json = (await resp.json()) as Record<string, unknown>;
+    } else if (resp.status === 404) {
+      // Fallback: check /releases list (in case only prereleases exist, or 0 releases published yet)
+      const listResp = await net.fetch(`https://api.github.com/repos/${repo}/releases?per_page=3`, { headers });
+      if (listResp.ok) {
+        const list = (await listResp.json()) as Array<Record<string, unknown>>;
+        if (Array.isArray(list) && list.length > 0) {
+          json = list[0];
+        } else {
+          return { hasUpdate: false, currentVersion, noReleasesYet: true };
+        }
+      } else if (listResp.status === 404) {
+        return { hasUpdate: false, currentVersion, noReleasesYet: true };
+      } else {
+        throw new Error(`GitHub API HTTP ${listResp.status}`);
+      }
+    } else {
+      throw new Error(`GitHub API HTTP ${resp.status}`);
+    }
 
-  if (!preferredAsset) {
-    return { hasUpdate: false, currentVersion };
+    if (!json) {
+      return { hasUpdate: false, currentVersion, noReleasesYet: true };
+    }
+    const tag = String(json.tag_name || '1.0.0').replace(/^v/i, '');
+    const assets = (json.assets as Array<Record<string, unknown>>) || [];
+
+    const isWin = process.platform === 'win32';
+    const preferredAsset =
+      assets.find((a) => {
+        const n = String(a.name || '').toLowerCase();
+        return isWin ? n.endsWith('.exe') && n.includes('setup') : n.endsWith('.zip') && n.includes('app');
+      }) ||
+      assets.find((a) => {
+        const n = String(a.name || '').toLowerCase();
+        return isWin ? n.endsWith('.exe') : n.endsWith('.zip');
+      });
+
+    if (!preferredAsset) {
+      return { hasUpdate: false, currentVersion };
+    }
+
+    let sha256: string | undefined;
+    const digest = String(preferredAsset.digest || '');
+    if (digest.toLowerCase().startsWith('sha256:')) {
+      sha256 = digest.slice(7).toLowerCase();
+    }
+
+    const release: ReleaseManifest = {
+      version: tag,
+      published_at: String(json.published_at || '').slice(0, 10),
+      notes: String(json.body || ''),
+      download_url: String(preferredAsset.browser_download_url || ''),
+      asset_name: String(preferredAsset.name || 'update.exe'),
+      sha256,
+      size_bytes: Number(preferredAsset.size || 0),
+    };
+
+    return {
+      hasUpdate: isNewerSemVer(tag, currentVersion),
+      currentVersion,
+      release,
+    };
   }
-
-  let sha256: string | undefined;
-  const digest = String(preferredAsset.digest || '');
-  if (digest.toLowerCase().startsWith('sha256:')) {
-    sha256 = digest.slice(7).toLowerCase();
-  }
-
-  const release: ReleaseManifest = {
-    version: tag,
-    published_at: String(json.published_at || '').slice(0, 10),
-    notes: String(json.body || ''),
-    download_url: String(preferredAsset.browser_download_url || ''),
-    asset_name: String(preferredAsset.name || 'update.exe'),
-    sha256,
-    size_bytes: Number(preferredAsset.size || 0),
-  };
-
-  return {
-    hasUpdate: isNewerSemVer(tag, currentVersion),
-    currentVersion,
-    release,
-  };
-});
+);
 
 ipcMain.handle('install-update', async (_e, downloadUrl: string, assetName: string, expectedSha256?: string) => {
   const destPath = path.join(os.tmpdir(), `fcxp_update_${Date.now()}_${assetName}`);
